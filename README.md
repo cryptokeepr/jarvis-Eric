@@ -86,6 +86,14 @@ your-notes/
 
 - Every chat starts with your `AGENTS.md`
 
+## Arabic and conversation memory
+
+For text-only replies, Jarvis uses the language of the request. **Memory → What I remember** shows the saved preferences and useful project checkpoints. Classic updates memory in the background after finished requests. Live learns from the call when you hang up.
+
+## Agent Desktop
+
+For more detailed accessibility snapshots, install [agent-desktop](https://github.com/cryptokeepr/agent-desktop) and ask Jarvis to connect its installed executable in read-only mode. Give Jarvis the full executable path if it is unavailable on the app's PATH. Jarvis shows the command for approval before connecting. On macOS, Agent Desktop needs Accessibility permission to inspect app controls. Jarvis uses its own app tools for actions, including submitting a search in the current YouTube tab.
+
 ## Shortcuts
 
 ```md

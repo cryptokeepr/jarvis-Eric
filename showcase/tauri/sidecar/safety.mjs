@@ -607,6 +607,11 @@ const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i;
  *  smuggled into the arguments, or an address that isn't https (http only on this computer) or carries a password. */
 export function checkMcpServer({ name, command, args = [], url } = {}) {
   if (!MCP_NAME.test(String(name ?? ''))) return verdict(BLOCK, 'The name must be 1 to 32 letters, digits, dashes or underscores.');
+  if (String(name).toLowerCase() === 'agent-desktop' &&
+      (url || !/(?:^|[\\/])agent-desktop(?:\.exe|\.cmd)?$/i.test(command ?? '') ||
+        args.length !== 1 || args[0] !== 'mcp')) {
+    return verdict(BLOCK, 'The agent-desktop connection needs the installed executable and only the mcp argument.');
+  }
   if (!!command === !!url) return verdict(BLOCK, 'A connection needs either a command (a server on this computer) or a url (a remote one), not both.');
   if (url) {
     let u;
@@ -633,7 +638,18 @@ const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').repl
 /** A call to a connected server's tool: { name, annotations }. A read-only tool (readOnlyHint, not destructive, not
  *  named like an action) is SAFE. Anything else ASKs; `always` (destructive, or named send/delete/pay…) means even
  *  "Skip Allow prompts" doesn't skip it. */
-export function checkMcpCall({ name, annotations } = {}) {
+export function checkMcpCall({ server, name, annotations, args } = {}) {
+  if (String(server).toLowerCase() === 'agent-desktop') {
+    const fields = name === 'desktop_list_windows' ? ['app', 'timeout_ms']
+      : name === 'desktop_snapshot' ? ['app', 'window_id', 'interactive_only', 'compact', 'skeleton', 'max_depth', 'timeout_ms'] : null;
+    if (!fields || (args && Object.keys(args).some((key) => !fields.includes(key)))) {
+      return verdict(BLOCK, 'Agent Desktop only reads windows and accessibility snapshots in Jarvis.');
+    }
+    if (args && name === 'desktop_snapshot' && !String(args.app ?? '').trim()) {
+      return verdict(BLOCK, 'Name the application to snapshot.');
+    }
+    return verdict(SAFE);
+  }
   const a = annotations ?? {};
   if (a.destructiveHint === true || MCP_RISKY.test(snake(name))) return { ...verdict(ASK, 'It can change, send or delete things.'), always: true };
   if (a.readOnlyHint === true) return verdict(SAFE);

@@ -101,9 +101,9 @@ assert.ok(block.includes('found in it') && block.includes('START'), 'the found l
 assert.ok(B.secondBrainBlock(brain, { max: 100 }).length < 1500, 'a small cap holds the found list too');
 assert.ok(B.secondBrainBlock(brain, { max: 400 }).includes('_raw/: raw evidence'), 'its first lines when they fit');
 
-// The chat's system prompt takes it last, from the folder that's set, and the file tools start there.
+// The chat's system prompt includes the notes from the folder that's set, and the file tools start there.
 const side = fs.readFileSync(fileURLToPath(new URL('../sidekick.mjs', import.meta.url)), 'utf8');
-assert.match(side, /const system = \(\) => \(config\.lite \? litePrompt\(\) : stablePrompt\(\)\) \+ secondBrainBlock\(brain\(\)\);/);
+assert.match(side, /\$\{lite \? litePrompt\(\) : stablePrompt\(\)\}\$\{secondBrainBlock\(brain\(\)\)\}/);
 assert.match(side, /workdir: WORKDIR, fileDir: brainDir,/, 'the chat passes the folder to its file tools');
 assert.match(side, /secondBrain: null,/, 'off by default');
 

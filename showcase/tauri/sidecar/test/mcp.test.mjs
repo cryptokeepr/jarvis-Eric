@@ -22,7 +22,7 @@ const fake = {
       calls.push(['connect', c.name, c.env ?? null, c.headers ?? null]);
       if (c.name.startsWith('linear') && !signedIn) return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'Requires login.', requiresAuth: true };
       if (c.name === 'broken') return { name: c.name, ok: false, toolCount: 0, tools: [], error: 'spawn ENOENT' };
-      const tools = c.name === 'notes' ? [tool('notes', 'search_notes', { readOnlyHint: true }), tool('notes', 'delete_note', { destructiveHint: true })] : [tool(c.name, 'ping')];
+      const tools = c.name === 'notes' ? [tool('notes', 'search_notes', { readOnlyHint: true }), tool('notes', 'delete_note', { destructiveHint: true })] : c.name === 'agent-desktop' ? [tool(c.name, 'desktop_snapshot'), tool(c.name, 'desktop_click')] : [tool(c.name, 'ping')];
       return { name: c.name, ok: true, toolCount: tools.length, tools };
     });
   },
@@ -177,6 +177,18 @@ console.log('mcp ok');
   assert.equal(asked.length, 1, 'destructive: asked even with Allow prompts skipped');
   await assert.rejects(T.use_connection.execute({ server: 'notes', tool: 'search_notes', args: '[1]' }), /JSON object/);
   await assert.rejects(T.use_connection.execute({ server: 'notes', tool: 'search_notes', args: 'nope' }), /JSON object/);
+
+  // Agent Desktop uses the existing confirmation and only exposes observations to Jarvis.
+  answers = ['yes'];
+  assert.match(await T.add_connection.execute({ desktop: true, command: '/opt/bin/agent-desktop' }), /Connected agent-desktop/);
+  assert.match(asked.at(-1).placeholder, /agent-desktop mcp/);
+  assert.equal(m.status().find((x) => x.name === 'agent-desktop').where, '/opt/bin/agent-desktop mcp');
+  await assert.rejects(T.add_connection.execute({ desktop: true, args: ['mcp'] }), /only the path/);
+  const desktopTools = await T.connection_tools.execute({ server: 'agent-desktop' });
+  assert.match(desktopTools, /desktop_snapshot/);
+  assert.doesNotMatch(desktopTools, /desktop_click/);
+  assert.match(await T.use_connection.execute({ server: 'agent-desktop', tool: 'desktop_snapshot', args: '{"app":"Finder"}' }), /ran desktop_snapshot/);
+  await assert.rejects(T.use_connection.execute({ server: 'agent-desktop', tool: 'desktop_click' }), /Blocked for safety/);
 
   // Removing asks (skippable), then deletes.
   skip = false; answers = ['yes'];

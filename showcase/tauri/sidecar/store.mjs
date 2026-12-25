@@ -483,29 +483,37 @@ export async function applySynced({ commitments, facts }, basis) {
 const FACT_CAP = 150;
 export const listFacts = () => loadMemory().facts.slice();
 
-/** Saves a fact; a near-duplicate of an existing one replaces it instead of piling up. */
-export async function addFact(text) {
+const normalizeMemory = (text) => String(text).normalize('NFKC').toLowerCase()
+  .replace(/[\u0640\u064b-\u065f\u0670]/g, '')
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي');
+const factKey = (text) => normalizeMemory(text).replace(/[^\p{L}\p{N} ]/gu, '');
+
+/** Saves a fact, merging duplicates or updating an existing note by id in one write. */
+export async function addFact(text, { replaces } = {}) {
   const t = String(text).trim().replace(/\s+/g, ' ').slice(0, 240);
-  const key = t.toLowerCase().replace(/[^a-z0-9 ]/g, '');
+  const key = factKey(t);
   const facts = loadMemory().facts;
-  const same = facts.find((f) => f.text.toLowerCase().replace(/[^a-z0-9 ]/g, '') === key);
-  if (same) { same.updatedAt = Date.now(); await saveMemory(); return same; }
-  const f = { id: newId('f'), text: t, createdAt: Date.now() };
-  facts.push(f);
-  if (facts.length > FACT_CAP) facts.splice(0, facts.length - FACT_CAP); // oldest go first
+  const old = replaces ? facts.find((f) => f.id === replaces) : null;
+  if (replaces && !old) return null;
+  const same = facts.find((f) => f !== old && factKey(f.text) === key);
+  const fact = same ?? old ?? { id: newId('f'), text: t, createdAt: Date.now() };
+  if (!same && !old) facts.push(fact);
+  if (old && same) facts.splice(facts.indexOf(old), 1);
+  if (old && !same) fact.text = t;
+  if (same || old) fact.updatedAt = Date.now();
+  if (facts.length > FACT_CAP) facts.splice(0, facts.length - FACT_CAP);
   await saveMemory();
-  return f;
+  return fact;
 }
 
-// Picks which facts go into the prompt: the newest few always, then the ones that share words with
-// what's being talked about, then the most recently used. Keeps the prompt small as memory grows.
+// Pick recent facts first, then use word overlap and recency to fill the remaining slots.
 const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
-const words = (t) => new Set(String(t).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP.has(w)) ?? []);
+const words = (text) => new Set(normalizeMemory(text).match(/[\p{L}\p{N}]{3,}/gu)?.filter((w) => !STOP.has(w)) ?? []);
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
   const ctx = words(context), byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
-  const chosen = new Set(byNew.slice(0, 8).map((f) => f.id));
+  const chosen = new Set(byNew.slice(0, Math.min(8, Math.floor(limit / 2))).map((f) => f.id));
   const scored = facts.filter((f) => !chosen.has(f.id)).map((f) => {
     let hit = 0; for (const w of words(f.text)) if (ctx.has(w)) hit++;
     return { f, score: hit * 10 + ((f.usedAt ?? f.updatedAt ?? f.createdAt) / 1e12) };

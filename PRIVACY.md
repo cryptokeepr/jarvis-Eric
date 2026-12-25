@@ -21,6 +21,11 @@ key) receives:
   and the facts and commitments Jarvis has saved in memory
 - screenshots or window text, when Jarvis looks at your screen to answer
 
+Jarvis uses its configured text model to extract useful preferences and project checkpoints after completed
+Classic requests and at the end of a Live call. With only a Live Gemini key configured, it uses Gemini for
+that call's memory pass. Saved notes are stored with the other memory entries and can be removed in the
+**Memory** panel.
+
 **Fish Audio** or **Google** (Gemini), whichever you pick as the voice, receives the text of each reply to speak it, only if spoken replies are on. It uses your own key for that service (for Gemini, the Gemini key you added for the AI is used unless you save a separate one for the voice).
 
 **GitHub** is used to download a skill when you ask Jarvis to install one

@@ -82,14 +82,13 @@ console.log('tool schema ok');
   console.log('typed address ok');
 }
 
-// Regression: a YouTube search typed into the search box failed and re-ran the old search; the search URL works.
+// Searching an existing YouTube tab uses the observed in-page field and stays in that tab.
 // act_in_app is there on macOS, and elsewhere when the hands helper is (JARVIS_HANDS).
 assert.equal(tools.some((t) => t.name === 'act_in_app'), process.platform === 'darwin' || !!process.env.JARVIS_HANDS, 'act_in_app follows the helper');
 if (process.platform === 'darwin') {
   const actInApp = tools.find((t) => t.name === 'act_in_app').description;
-  assert.match(actInApp, /youtube\.com\/results\?search_query=/);
-  // ...but when the user asks for the page's own search box, it uses the box.
-  assert.match(actInApp, /unless the user asks you to use the box: then fill it/);
+  assert.match(actInApp, /YouTube.*read_window.*target 'front'.*target 'current'.*fill the in-page search field.*press Return/);
+  assert.match(actInApp, /stop instead of opening a new tab/);
 }
 
 // Linux: apps are opened by name through their .desktop files.

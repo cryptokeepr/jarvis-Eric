@@ -22,7 +22,7 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   console.error('not progress');
 }
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
-if (a[0] === 'ui') o = { ok: true, window: win, controls: [], texts: [], note: 'Nothing to list.' };
+if (a[0] === 'ui') o = { ok: true, window: win, controls: win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : [], texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
 console.log(JSON.stringify(o));
@@ -45,6 +45,25 @@ assert.ok(!calls().some((c) => c[0] === 'capture'), 'no window pictures taken wh
 // Regression: only a read_window step failed the call; it reads the window instead.
 assert.match(await tool('act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'read_window' }] }, ctx), /^TextEdit — notes\.txt/);
 assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length === 0), 'no empty act sent');
+
+// Use the in-page field of the observed YouTube tab, and fail if the browser switches tabs.
+{
+  const frontFile = path.join(dir, 'front.json');
+  const win = { id: 7, app: 'Chrome', title: 'YouTube', url: 'https://www.youtube.com/feed/subscriptions' };
+  const steps = [{ do: 'fill', id: 1, text: 'قناة التقنية' }, { do: 'key', key: 'return' }];
+  fs.writeFileSync(frontFile, JSON.stringify(win));
+  await assert.rejects(tool('act_in_app').execute({ target: 'current', steps }, ctx), /Call read_window/);
+  assert.match(await tool('read_window').execute({ target: 'front' }), /بحث/);
+  fs.writeFileSync(log, '');
+  assert.match(await tool('act_in_app').execute({ target: 'current', steps }, ctx), /fill, key/);
+  assert.deepEqual(JSON.parse(calls().find((c) => c[0] === 'act')[1]), { window: 7, steps });
+  await tool('read_window').execute({ target: 'front' });
+  fs.writeFileSync(frontFile, JSON.stringify({ ...win, url: 'https://www.youtube.com/watch?v=another' }));
+  fs.writeFileSync(log, '');
+  await assert.rejects(tool('act_in_app').execute({ target: 'current', steps }, ctx), /window or tab changed/);
+  assert.ok(!calls().some((c) => c[0] === 'act'));
+  fs.rmSync(frontFile);
+}
 
 // Screenshots ask the helper to shrink to 1568 px and use the size it reports.
 fs.writeFileSync(log, '');

@@ -89,7 +89,7 @@ const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowi
 - Not small talk, passing moods, questions they asked, one-off tasks, or anything tied to a date or time (reminders and commitments are kept elsewhere).
 - Never secrets: no passwords, keys, codes, card, bank or account numbers.
 - Skip anything ${name} asked to forget or said was wrong.
-- One short sentence each, naming ${name}, under 200 characters.
+- One short sentence each, naming ${name}, under 200 characters. Use their language for the note and preserve exact names and identifiers.
 - Return only facts that are new, or that change a current fact: then set "replaces" to that fact's id. Already known: leave it out. Nothing new: an empty list.`;
 
 const knownFacts = (facts) => (facts.length ? facts.map((f) => `- ${f.id}: ${f.text}`).join('\n') : '(none yet)');
@@ -101,7 +101,8 @@ facts: ${FACT_RULES(name)}`;
 
 export const memoryPrompt = (name) => `You read a conversation between ${name} and their desktop companion and pick out what to remember about ${name}. You never talk to ${name}; you only write JSON.
 Reply with one JSON object and nothing else: {"facts": [{"text": "...", "replaces": "f123"}]}.
-${FACT_RULES(name)}`;
+${FACT_RULES(name)}
+Also keep a compact work note when it will help resume a named project, an unfinished task, or a completed task the user is likely to refer to later. Use the same facts array. State the project or task, the confirmed outcome or current status, and any agreed next step. Save meaningful decisions and relevant artifact names. A request or an assistant's promise alone is not proof of completion. Skip incidental searches, sensitive data, and private tool output. When continuing an existing work note, update it using its id.`;
 
 export function foldInput({ facts, summary, turns, name }) {
   return `Current facts (id: text):\n${knownFacts(facts)}\n\n${summary ? `Earlier summary:\n${summary}\n\n` : ''}Turns to fold, oldest first:\n${turns}\n\n${name ? `Write the JSON for ${name} now.` : 'Write the JSON now.'}`;
@@ -115,7 +116,7 @@ export function memoryInput({ facts, turns }) {
 let secrets;
 const redact = (t) => redactText(String(t), { secrets: (secrets ??= environmentSecrets(process.env)) });
 // Things redactText doesn't know (it catches keys and tokens): card-like digit runs and named secrets.
-const SECRETISH = /\b(?:\d[ -]?){12,19}\b|\b(?:password|passcode|passphrase|pin code|api key|secret key|access token|2fa code|one-time code)\b/i;
+const SECRETISH = /\b(?:\d[ -]?){12,19}\b|\b(?:password|passcode|passphrase|pin code|api key|secret key|access token|2fa code|one-time code)\b|كلم[ةه] (?:المرور|السر)|رمز (?:التحقق|الدخول)|مفتاح (?:سري|خاص)|رقم (?:البطاق[ةه]|الحساب)/i;
 
 /** The model's JSON → { summary, facts: [{ text, replaces? }] }. Throws if there's no usable JSON. */
 export function parseBrain(text, { knownIds = [], wantSummary = false } = {}) {

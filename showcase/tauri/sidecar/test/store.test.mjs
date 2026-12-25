@@ -157,6 +157,24 @@ console.log('store tests: all passed');
   console.log('facts + timer tests: passed');
 }
 
+// Arabic notes with the same number of words stay distinct and can be recalled by a normalized spelling.
+{
+  const S = await import(STORE + '?arabic');
+  await S.clearFacts();
+  const project = await S.addFact('مشروع الإذاعة جاهز');
+  const other = await S.addFact('موعد السفر قريب');
+  assert.notEqual(project.id, other.id);
+  const duplicate = await S.addFact('مَشروع الإذاعة جاهز!');
+  assert.equal(duplicate.id, project.id);
+  for (let i = 0; i < 15; i++) await S.addFact(`An unrelated item ${i}`);
+  assert.ok(S.pickFacts('وش صار في الاذاعة؟', 3).some((f) => f.id === project.id));
+  const updated = await S.addFact('مشروع الإذاعة نُشر', { replaces: project.id });
+  assert.equal(updated.id, project.id);
+  const reopened = await import(STORE + '?arabic-reopened');
+  assert.ok(reopened.listFacts().some((f) => f.text === 'مشروع الإذاعة نُشر'));
+  assert.ok(reopened.listFacts().some((f) => f.id === other.id));
+}
+
 // Relevance pick: with more facts than the limit, matching ones and the newest are chosen.
 {
   const S4 = await import(STORE + '?pick');
