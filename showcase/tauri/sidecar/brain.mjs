@@ -86,6 +86,8 @@ export function transcript(messages, name = 'User', clean = (t) => t) {
 
 const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their projects, goals, channels, apps and tools, the people they mention (and who those are), their preferences and how they like to work.
 - Only what ${name} said themselves or clearly showed. Nothing guessed, nothing the assistant said or did.
+- What they said aloud was written down by a machine that mishears, and at times writes their speech in another language or as unrelated words. So the language or script of their words never shows which languages they speak or want: note one only if they say so ("I speak French"). Words that don't fit the rest of the conversation were misheard: nothing is learned from them.
+- Never how they address the assistant (a different name each time is one name misheard), unless they say what they'll call it. Never which language to answer in: that is a setting.
 - Not small talk, passing moods, questions they asked, one-off tasks, or anything tied to a date or time (reminders and commitments are kept elsewhere).
 - Never secrets: no passwords, keys, codes, card, bank or account numbers.
 - Skip anything ${name} asked to forget or said was wrong.
@@ -113,13 +115,29 @@ export function memoryInput({ facts, turns }) {
 
 // ---------- reading the reply ----------
 
+// Speech written down in the wrong language read as "speaks Hindi", and each mishearing of the assistant's name as a new
+// nickname. The prompt says not to; these kinds are also only kept when their own words state them.
+const LANGUAGE = /\b(?:arabic|english|spanish|german|hindi|urdu|french|italian|portuguese|russian|turkish|persian|farsi|chinese|mandarin|cantonese|japanese|korean|dutch|polish|hebrew|indonesian|malay|bengali|tamil|swedish|greek|ukrainian|vietnamese|thai|languages?)\b|(?:ال|بال|لل)(?:عربي|[إا]نجليزي|[إا]سباني|[أا]لماني|هندي|فرنسي|[إا]يطالي|تركي|روسي|صيني|ياباني|كوري|فارسي|برتغالي|[أا]ردو)/iu;
+const NEEDS_SAYING = [
+  { fact: (t) => LANGUAGE.test(t) && /\b(?:repl(?:y|ies|ied)|respon[ds]\w*|answers?|answered)\b|(?:الرد|الردود|يرد|ترد|يجيب|الإجاب)/iu.test(t),
+    said: /\b(?:reply|respond|answer|speak|talk)\b|(?:رد|جاوب|أجب|تكلم|كلمني|تحدث)/iu },
+  { fact: (t) => LANGUAGE.test(t) && /\b(?:speaks?|speaking|fluent|native|bilingual|multilingual|understands?|knows?)\b|(?:يتحدث|تتحدث|يتكلم|تتكلم|يجيد|تجيد)/iu.test(t),
+    said: /\b(?:i|i'm|we)\b[^.?!\n]{0,30}\b(?:speak|fluent|native|understand|know|bilingual)\b|\bmy (?:\w+ )?(?:language|tongue)\b|(?:[أا]تكلم|[أا]تحدث|[أا]جيد|لغتي)/iu },
+  { fact: (t) => /\b(?:address(?:es)?|calls?|called|refers? to|nicknames?)\b[^.]{0,20}\b(?:companion|assistant|jarvis)\b|(?:ينادي|تنادي|يسمي|تسمي)[^.]{0,12}(?:مساعد|رفيق|جارف)/iu.test(t),
+    said: /\b(?:call(?:ing)? you|your name|name you)\b|(?:اسمك|[أا]سميك|بسميك|[أا]ناديك)/iu },
+];
+/** Their own words in these messages, for parseBrain's `said`. */
+export const saidIn = (messages, clean = (t) => t) => messages.filter((m) => m.role === 'user').map((m) => clean(textOf(m.content))).join('\n');
+const unsaid = (fact, said) => { const k = NEEDS_SAYING.find((n) => n.fact(fact)); return !!k && !k.said.test(said); };
+
 let secrets;
 const redact = (t) => redactText(String(t), { secrets: (secrets ??= environmentSecrets(process.env)) });
 // Things redactText doesn't know (it catches keys and tokens): card-like digit runs and named secrets.
 const SECRETISH = /\b(?:\d[ -]?){12,19}\b|\b(?:password|passcode|passphrase|pin code|api key|secret key|access token|2fa code|one-time code)\b|كلم[ةه] (?:المرور|السر)|رمز (?:التحقق|الدخول)|مفتاح (?:سري|خاص)|رقم (?:البطاق[ةه]|الحساب)/i;
 
-/** The model's JSON → { summary, facts: [{ text, replaces? }] }. Throws if there's no usable JSON. */
-export function parseBrain(text, { knownIds = [], wantSummary = false } = {}) {
+/** The model's JSON → { summary, facts: [{ text, replaces? }] }. Throws if there's no usable JSON.
+ *  said: their own words (saidIn); facts of the NEEDS_SAYING kinds they never stated are left out. */
+export function parseBrain(text, { knownIds = [], wantSummary = false, said = null } = {}) {
   const raw = String(text ?? '').replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
   const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
   if (a < 0 || b < a) throw new Error('no JSON in the reply');
@@ -127,7 +145,7 @@ export function parseBrain(text, { knownIds = [], wantSummary = false } = {}) {
   const known = new Set(knownIds);
   const facts = (Array.isArray(j.facts) ? j.facts : []).flatMap((f) => {
     const t = redact(typeof f === 'string' ? f : f?.text ?? '').replace(/\s+/g, ' ').trim();
-    if (t.length < 3 || t.length > 240 || t.includes(REDACTION_MARKER) || SECRETISH.test(t)) return [];
+    if (t.length < 3 || t.length > 240 || t.includes(REDACTION_MARKER) || SECRETISH.test(t) || (said !== null && unsaid(t, said))) return [];
     const replaces = typeof f?.replaces === 'string' && known.has(f.replaces) ? f.replaces : undefined;
     return [replaces ? { text: t, replaces } : { text: t }];
   }).slice(0, 20);
@@ -148,7 +166,7 @@ export async function memoryFacts({ messages, name, facts = [], ask, clean }) {
   const turns = transcript(told, name, clean);
   if (!turns.trim()) return null;
   const { text, model } = await ask({ system: memoryPrompt(name), text: memoryInput({ facts, turns }) });
-  return { model, ...parseBrain(text, { knownIds: facts.map((f) => f.id) }) };
+  return { model, ...parseBrain(text, { knownIds: facts.map((f) => f.id), said: saidIn(messages, clean) }) };
 }
 
 /** A queue for the memory passes: run(fn) starts fn once every earlier one has settled (a failure too), so two

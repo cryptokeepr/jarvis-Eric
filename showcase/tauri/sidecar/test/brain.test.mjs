@@ -1,6 +1,6 @@
 // Side calls: which model folds and learns, the retry, the transcript they read, and what's kept of their reply.
 import assert from 'node:assert/strict';
-import { foldInput, foldPrompt, memoryInput, memoryPrompt, oneShot, parseBrain, sideThinking, summaryModelFor, transcript } from '../brain.mjs';
+import { foldInput, foldPrompt, memoryFacts, memoryInput, memoryPrompt, oneShot, parseBrain, sideThinking, summaryModelFor, transcript } from '../brain.mjs';
 
 // The summary model is gg-core's cheaper pick, unless the current model is cheaper still.
 assert.equal(summaryModelFor('anthropic', 'claude-opus-5-5'), 'claude-sonnet-5-5', 'Opus folds on Sonnet');
@@ -57,6 +57,23 @@ assert.equal(sideThinking('huggingface', 'deepseek-ai/DeepSeek-V4.1-Flash', 'low
   assert.match(foldInput({ facts, summary: 'Earlier.', turns: t, name: 'Ken' }), /- f1: Ken makes videos[\s\S]*Earlier summary:\nEarlier\.[\s\S]*Turns to fold/);
   assert.match(memoryInput({ facts: [], turns: t }), /\(none yet\)/);
   for (const p of [foldPrompt('Ken'), memoryPrompt('Ken')]) assert.match(p, /JSON[\s\S]*Never secrets[\s\S]*replaces/, 'both prompts carry the fact rules');
+}
+// Regression: Arabic speech written down as Hindi, German and Spanish was saved as languages he speaks, and every
+// mishearing of "Jarvis" as a nickname. Those are only kept when his own words say so.
+{
+  const learn = async (said, ...facts) => (await memoryFacts({
+    messages: [{ role: 'user', content: said }, { role: 'assistant', content: 'I speak many languages. What should I call you?' }], name: 'Ken',
+    ask: async () => ({ text: JSON.stringify({ facts: facts.map((text) => ({ text })) }), model: 'fake' }),
+  })).facts.map((f) => f.text);
+  const heard = 'जार्विस यूट्यूब खोलो\nJardines, abre la calculadora\nافتح الحاسبة';
+  for (const f of ['Ken also speaks Hindi.', 'Ken speaks German.', 'Ken is fluent in Spanish.', 'كين يتحدث الإسبانية.', 'Ken prefers all replies in English, even when he speaks another language.',
+    'Ken does not want the assistant to reply in Spanish.', 'Ken also addresses his desktop companion as “Jares”.', 'Ken calls his assistant James.']) assert.deepEqual(await learn(heard, f), [], f);
+  const kept = ['Ken uses Google Chrome on his Mac.', 'Ken is learning Spanish.', 'Ken teaches English at a school.', 'Ken calls his mother every Sunday.', 'Ken answers support email in the morning.'];
+  assert.deepEqual(await learn(heard, ...kept), kept, 'other facts are untouched');
+  assert.deepEqual(await learn('I speak French at home', 'Ken speaks French.'), ['Ken speaks French.']);
+  assert.deepEqual(await learn('أنا أتكلم فرنسي في البيت', 'Ken speaks French.'), ['Ken speaks French.']);
+  assert.deepEqual(await learn("I'll call you Max from now on", 'Ken calls his assistant Max.'), ['Ken calls his assistant Max.']);
+  for (const p of [foldPrompt('Ken'), memoryPrompt('Ken')]) assert.match(p, /mishears[\s\S]*never shows which languages they speak/, 'both prompts say speech is misheard');
 }
 console.log('brain tests: passed');
 
