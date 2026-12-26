@@ -8,6 +8,8 @@
 //   jarvis-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
 //   jarvis-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
 //   jarvis-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
+//   jarvis-hands tabs                         every open browser tab, by window: title and which one is showing
+//   jarvis-hands show-tab <json>              {"pid":1,"window":0,"tab":2,"title":"…"} brings that tab to the front
 //   jarvis-hands trusted [--prompt]           Accessibility permission status
 //   jarvis-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
 //   jarvis-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
@@ -1022,6 +1024,86 @@ func axApp(_ w: Win) -> AXUIElement {
     return app
 }
 
+// ---------- browser tabs and the profile picker ----------
+
+/// The first web page inside a browser window: its address and element. Stops at the page, so a long one costs nothing.
+func webArea(_ root: AXUIElement) -> (AXUIElement, String)? {
+    var stack = [root], seen = 0
+    while let el = stack.popLast(), seen < 500 {
+        seen += 1
+        let a = attrs(el, [kAXRoleAttribute, kAXChildrenAttribute])
+        if strOf(a[0]) == "AXWebArea" { return (el, (attr(el, "AXURL") as? URL)?.absoluteString ?? str(el, "AXURL") ?? "") }
+        if let kids = a[1] as? [AXUIElement] { stack.append(contentsOf: kids.reversed()) }
+    }
+    return nil
+}
+func isProfilePicker(_ url: String) -> Bool { url.range(of: "^[a-z-]+://profile-picker(/|$)", options: .regularExpression) != nil }
+/// "Open Work profile" around the name "Work" in English; the name field inside the card has it in every language.
+func profileName(field: String?, label: String) -> String {
+    if let f = field?.trimmingCharacters(in: .whitespaces), !f.isEmpty { return f }
+    return label.replacingOccurrences(of: "^Open (.+) profile$", with: "$1", options: .regularExpression)
+}
+/// The browser's "Who's using Chrome?" window: each profile's name and its button. nil: any other window. Told by its
+/// address, which is the same whatever language the browser is in.
+func profilePicker(_ app: AXUIElement, _ w: Win) -> [(name: String, card: AXUIElement)]? {
+    guard BROWSERS.contains(w.app), let root = axWindow(app, w), let (page, url) = webArea(root), isProfilePicker(url) else { return nil }
+    var found: [(name: String, card: AXUIElement)] = [], stack = [page], seen = 0
+    func nameField(_ el: AXUIElement, _ depth: Int = 0) -> String? {
+        if axRole(el) == "AXTextField" { return str(el, kAXValueAttribute) }
+        guard depth < 6 else { return nil }
+        for k in attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let n = nameField(k, depth + 1) { return n } }
+        return nil
+    }
+    while let el = stack.popLast(), seen < 2000 {
+        seen += 1
+        if axRole(el) == "AXButton", str(el, "AXDOMIdentifier") == "profileCardButton" {
+            found.append((profileName(field: nameField(el), label: str(el, kAXTitleAttribute) ?? str(el, kAXDescriptionAttribute) ?? ""), el))
+            continue
+        }
+        stack.append(contentsOf: (attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed())
+    }
+    return found
+}
+/// What a plan may do while the picker is up without the user having picked: look, or close it.
+func harmlessOnPicker(_ step: [String: Any]) -> Bool {
+    let what = step["do"] as? String ?? ""
+    let key = (step["key"] as? String ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+    return ["wait", "scroll", "profile"].contains(what) || (what == "key" && ["escape", "esc", "cmd+w", "command+w"].contains(key))
+}
+
+struct Tab { let el: AXUIElement?; let title: String; let showing: Bool }
+/// A window's tabs, in order. The page itself is never searched (its own radio buttons aren't tabs). A window with no
+/// tab bar (Safari with one tab) is one tab, named by the window.
+func tabsOf(_ win: AXUIElement) -> [Tab] {
+    var out: [Tab] = [], stack = [win], seen = 0
+    while let el = stack.popLast(), seen < 1500 {
+        seen += 1
+        let a = attrs(el, [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute])
+        if strOf(a[0]) == "AXWebArea" { continue }
+        if strOf(a[1]) == "AXTabButton" { out.append(Tab(el: el, title: strOf(a[3]) ?? strOf(a[4]) ?? "", showing: strOf(a[5]) == "1")); continue }
+        if let kids = a[2] as? [AXUIElement] { stack.append(contentsOf: kids.reversed()) }
+    }
+    if out.isEmpty, let t = str(win, kAXTitleAttribute) { out = [Tab(el: nil, title: t, showing: true)] }
+    return out
+}
+/// A tab's title without what changes by itself: "(3) Inbox" counts unread.
+func tabTitle(_ t: String) -> String { t.replacingOccurrences(of: "^\\(\\d+\\+?\\)\\s*", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+/// Where the tab from an earlier list is now: the same place if it still has that title, else the only one that does.
+/// nil: it's gone, or can't be told apart from another.
+func findTab(_ titles: [String], at: Int, title: String) -> Int? {
+    let want = tabTitle(title)
+    if titles.indices.contains(at), tabTitle(titles[at]) == want { return at }
+    let same = titles.indices.filter { tabTitle(titles[$0]) == want }
+    return same.count == 1 ? same[0] : nil
+}
+func browserApps() -> [NSRunningApplication] {
+    NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && BROWSERS.contains($0.localizedName ?? "") }
+}
+/// An app's real windows: not its bubbles and popups.
+func standardWindows(_ app: AXUIElement) -> [AXUIElement] {
+    (attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { str($0, kAXSubroleAttribute) == "AXStandardWindow" }
+}
+
 // ---------- input ----------
 
 // A private source: events don't pick up modifier keys still held (or just "pressed" by a cmd+a step),
@@ -1677,6 +1759,12 @@ case "--self-test":
     check("the plan's window gone: that app's front window", currentWindow([pw(9, 7), pw(5, 1), pw(4, 1)], pinned: pw(2, 1))?.id == 5)
     check("the plan's window gone and none left: nothing", currentWindow([], pinned: pw(2, 1)) == nil)
     check("another app's windows are never taken", currentWindow([pw(9, 7), pw(8, 7)], pinned: pw(2, 1)) == nil)
+    check("the profile picker is known by its address in any browser", isProfilePicker("chrome://profile-picker/") && isProfilePicker("edge://profile-picker") && !isProfilePicker("https://a.com/chrome://profile-picker/") && !isProfilePicker("chrome://settings/"))
+    check("a profile goes by the name on its card", profileName(field: "الشخص 1", label: "فتح الملف الشخصي") == "الشخص 1" && profileName(field: nil, label: "Open Work profile") == "Work")
+    check("without the user's choice the picker can only be read or closed", harmlessOnPicker(["do": "wait"]) && harmlessOnPicker(["do": "key", "key": "cmd+w"]) && !harmlessOnPicker(["do": "key", "key": "return"]) && !harmlessOnPicker(["do": "click", "id": 1]) && !harmlessOnPicker(["do": "click_at"]))
+    check("a tab is found again by its title, a new unread count aside", findTab(["Docs", "(4) BMW - YouTube"], at: 1, title: "(3) BMW - YouTube") == 1)
+    check("a tab that moved is found when only one has its title", findTab(["New", "Docs", "YouTube"], at: 1, title: "YouTube") == 2)
+    check("two with that title, or none: not guessed", findTab(["YouTube", "Docs", "YouTube"], at: 1, title: "YouTube") == nil && findTab(["Docs"], at: 0, title: "YouTube") == nil)
     exit(bad == 0 ? 0 : 1)
 
 case "trusted":
@@ -1785,10 +1873,63 @@ case "ui":
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
     let uiApp = axApp(w)
     let items = walk(uiApp, w).map { $0.1 }
+    // The browser's profile picker: whose profile to open is the user's to say (act refuses its cards without that).
+    let people: [String: Any] = profilePicker(uiApp, w).map { ["profiles": $0.map { $0.name }] } ?? [:]
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
-    if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winInfo(w), "controls": items]) }
+    if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winInfo(w), "controls": items].merging(people) { a, _ in a }) }
     let scan = scanText(uiApp, w)
-    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
+    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""].merging(people) { a, _ in a })
+
+case "tabs":
+    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
+    var all: [[String: Any]] = []
+    for a in browserApps() {
+        let ax = AXUIElementCreateApplication(a.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1)
+        for (n, win) in standardWindows(ax).enumerated() {
+            for (i, t) in tabsOf(win).enumerated() {
+                all.append(["app": a.localizedName ?? "", "pid": Int(a.processIdentifier), "window": n, "tab": i, "title": t.title, "showing": t.showing])
+            }
+        }
+    }
+    out(["ok": true, "tabs": all])
+
+case "show-tab":
+    checkCancellation()
+    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to control other apps.") }
+    guard args.count >= 2, let data = args[1].data(using: .utf8), let want = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let pid = want["pid"] as? Int, let n = want["window"] as? Int, let at = want["tab"] as? Int, let title = want["title"] as? String else { fail("bad tab") }
+    let gone = "That tab isn't there any more. List the tabs again."
+    guard let owner = browserApps().first(where: { Int($0.processIdentifier) == pid }), handsOff(owner.processIdentifier) == nil else { fail(gone) }
+    let ax = AXUIElementCreateApplication(owner.processIdentifier)
+    let wins = standardWindows(ax)
+    // Windows are listed front to back, so another one coming forward moves them: look in the same place first, then all.
+    let places = (wins.indices.contains(n) ? [n] : []) + wins.indices.filter { $0 != n }
+    var hits: [(AXUIElement, [Tab], Int)] = []
+    for k in places {
+        let tabs = tabsOf(wins[k])
+        if let i = findTab(tabs.map { $0.title }, at: at, title: title) { hits.append((wins[k], tabs, i)); if k == n { break } }
+    }
+    guard hits.count == 1, let (win, tabs, i) = hits.first else { fail(gone) }
+    if !tabs[i].showing, let e = tabs[i].el { AXUIElementPerformAction(e, kAXPressAction as CFString) }
+    if (attr(win, kAXMinimizedAttribute) as? Bool) == true { AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+    AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+    // The user asked to go there, so the browser really comes forward, background mode or not.
+    var there = false
+    for k in 0 ..< 60 {
+        checkCancellation()
+        if k % 10 == 0 {
+            owner.unhide(); owner.activate(options: [])
+            AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        let focused = attr(ax, kAXFocusedWindowAttribute).map { CFEqual($0, win) } ?? false
+        let now = tabsOf(win)
+        if frontPid() == owner.processIdentifier, focused, now.indices.contains(i), now[i].showing { there = true; break }
+    }
+    guard there else { fail("I asked \(owner.localizedName ?? "the browser") to show that tab, but it didn't come to the front.") }
+    out(["ok": true, "app": owner.localizedName ?? "", "title": tabsOf(win)[i].title, "tabs": tabs.count])
 
 case "locate-control":
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
@@ -1953,7 +2094,35 @@ case "act":
             }
         }
         checkCancellation()
+        // Whose browser profile to open is the user's choice: without it nothing on the picker is touched, by any kind of
+        // step. Keys and clicks at a spot can land on one that opened in front of the plan's window too.
+        if !harmlessOnPicker(s), BROWSERS.contains(w.app) {
+            let over = ["key", "type", "click_at"].contains(what) ? newerWindows(windows(), pinned: w).filter { $0.id != w.id } : []
+            if let p = ([w] + over).lazy.compactMap({ profilePicker(app, $0) }).first {
+                out(["ok": false, "error": "The browser is asking which profile to open, so I stopped.", "profiles": p.map { $0.name }, "done": done])
+            }
+        }
         switch what {
+        case "profile":
+            // Only from the sidecar, with the profile the user named.
+            let name = s["text"] as? String ?? ""
+            let cards = (profilePicker(app, w) ?? []).filter { $0.name == name }
+            guard cards.count == 1 else { out(["ok": false, "error": "Step \(i + 1): that profile isn't on the browser's list now. Read the window again.", "done": done]) }
+            let picker = w.id
+            emitStep(i, "click", cards[0].card, label: name)
+            AXUIElementPerformAction(cards[0].card, kAXPressAction as CFString)
+            let end = Date().addingTimeInterval(8)
+            var next: Win?
+            while Date() < end, next == nil {
+                checkCancellation()
+                Thread.sleep(forTimeInterval: 0.2)
+                let open = windows().filter { $0.pid == w.pid }
+                if !open.contains(where: { $0.id == picker }) { next = mainWindow(open) }
+            }
+            guard let next else { out(["ok": false, "error": "Step \(i + 1): I chose the profile, but its window hasn't opened. Read the window again to see what it shows.", "done": done]) }
+            w = next; bgWin = next; switched = true
+            done.append("opened the profile \"\(qt(name))\"")
+            controls = walk(app, w); listed = controls
         case "focus", "click", "set", "press_button":
             guard let (e, info) = el(s) else { out(["ok": false, "error": "Step \(i + 1): no control with id \(s["id"] ?? "?"). Call read_window again.", "done": done]) }
             emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
@@ -2014,7 +2183,7 @@ case "act":
                 // Not in the plan's window: an earlier step may have opened a new one (cmd+n, a dialog). Look there.
                 if hit == nil, !q.isEmpty {
                     for nw in newerWindows(windows(), pinned: w) {
-                        guard let h = findTextEls(app, nw, q).first(where: { clickMatch($0.1) }) else { continue }
+                        guard profilePicker(app, nw) == nil, let h = findTextEls(app, nw, q).first(where: { clickMatch($0.1) }) else { continue }
                         hit = h; w = nw; bgWin = nw; switched = true; opened = nw.title.isEmpty ? " (in the window that opened)" : " (in the window that opened: \(nw.title))"
                         break
                     }
@@ -2297,13 +2466,13 @@ case "act":
         }
     }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
-    let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set"].contains($0["do"] as? String ?? "") }
+    let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "profile"].contains($0["do"] as? String ?? "") }
     if changing {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = (switched ? windows().first { $0.id == w.id } : nil) ?? resolve(target) ?? w
         let app2 = w2.pid == w.pid ? app : axApp(w2)
         let now = settle(app2, w2).map { $0.1 }
-        out(["ok": true, "done": done, "window": winInfo(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)])
+        out(["ok": true, "done": done, "window": winInfo(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)].merging(profilePicker(app2, w2).map { ["profiles": $0.map { $0.name }] } ?? [:]) { a, _ in a })
     }
     out(["ok": true, "done": done, "window": winInfo(w)])
 

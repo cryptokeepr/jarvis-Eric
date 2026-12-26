@@ -72,6 +72,7 @@ import { guardTools } from './loopguard.mjs';
 import { createDecisionStatus, DECISION_NAMES, decisionProvider, layaUrl } from './decisionmodels.mjs';
 import { createDecisionRouter } from './decisionrouter.mjs';
 import { cameToFront, directReply, directRoute } from './directroute.mjs';
+import { fixedLanguageRule } from './language.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
@@ -728,7 +729,7 @@ const userName = (() => {
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply. In a
 // Live call, she says them after draw answers, and draw's overlay messages wait in the call for her voice (livecall.mjs).
 let turnVoice = null;
-const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, newCall } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -836,6 +837,7 @@ function anim(name, args = {}) {
       return { tool: 'look', variant: app ? 'window' : 'screen', label: 'looking at', detail: app || 'your screen' };
     }
     case 'list_windows': return { tool: 'read', variant: 'many', label: 'checking', detail: 'your windows' };
+    case 'browser_tab': return { tool: 'read', variant: 'many', label: 'checking', detail: 'your tabs' };
     case 'read_window': return { tool: 'read', variant: 'search', label: 'reading', detail: String(args.target ?? 'front').slice(0, 24) };
     case 'act_in_app': return { tool: 'write', variant: 'edit', label: 'working in', detail: String(args.target ?? 'front').slice(0, 24) };
     case 'draw': return null; // the drawing is its own thing, not a tool prop
@@ -934,12 +936,13 @@ ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${f
 // Lite mode (#73, lite.mjs): a lighter agent for small and local models.
 const litePrompt = () => liteSystem({ name: lookName(), body: LOOK_BODY[config.look] ?? LOOK_BODY.jarvis, style: LOOK_STYLE[config.look], user: userName, version: VERSION, panel: PANEL, voice: VOICE_ON() });
 const REPLY_LANGUAGE_RULE = `Write replies in the language of the user's own latest request. Follow their explicit reply-language preference. Arabic requests use natural Arabic even if app titles, channel names, or tool results are in another language. An isolated name, quote, or unclear fragment is not a language switch. Keep exact names and identifiers intact.`;
-const CURRENT_PAGE_RULE = `When the user requests a search in the current page or search box, use read_window with target 'front', then act_in_app with target 'current' to fill the observed in-page search field and submit. Check the results in that window. A browser's open tabs are listed as radio controls, and the one with value "1" is the current page: stay in it, and don't click another tab or open a new one unless the user asked for that. If the field or tab cannot be verified, report that without opening another tab. Only when it's unclear whether they mean the open page or a new one, ask that in one short question (Arabic: «أبحث في الصفحة المفتوحة أو أفتح لك تبويب جديد؟»). When a read-only agent-desktop connection is available, use its accessibility snapshot on the requested app for extra detail if read_window is insufficient. Confirm actionable controls in read_window before acting.`;
+const CURRENT_PAGE_RULE = `When the user requests a search in the current page or search box, use read_window with target 'front', then act_in_app with target 'current' to fill the observed in-page search field and submit. Check the results in that window. Stay in the page that's showing unless they asked for another. ${MAC ? `To go to a tab that's already open ("go back to YouTube", "ارجع ليوتيوب", "the first tab"), use browser_tab, never open. ` : ''}If the field or tab cannot be verified, report that without opening another tab. When they ask for a search on a site that's open in a tab they aren't on, and it's unclear whether they mean that page or a new one, ask that in one short question (Arabic: «أبحث في الصفحة المفتوحة أو أفتح لك تبويب جديد؟») and wait; when they answer, carry out the search they asked for in the tab they picked. If they said which, or no tab is open, don't ask. When the browser asks which profile to open, ask them too. When a read-only agent-desktop connection is available, use its accessibility snapshot on the requested app for extra detail if read_window is insufficient. Confirm actionable controls in read_window before acting.`;
 const system = ({ live = false } = {}) => {
   const lite = config.lite && !live;
   const appRule = !lite && HANDS_OK ? `\n${CURRENT_PAGE_RULE}` : '';
-  const textLanguageRule = !live && !VOICE_ON() ? `\n\n${REPLY_LANGUAGE_RULE}` : '';
-  return `${lite ? litePrompt() : stablePrompt()}${secondBrainBlock(brain())}${textLanguageRule}${appRule}`;
+  // Live puts its own at the end (livebrain.mjs langLine).
+  const language = live ? '' : fixedLanguageRule(MAC ? speechLangId() : 'auto') || (VOICE_ON() ? '' : REPLY_LANGUAGE_RULE);
+  return `${lite ? litePrompt() : stablePrompt()}${secondBrainBlock(brain())}${appRule}${language && `\n\n${language}`}`;
 };
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
 const stripLive = (text) => (typeof text === 'string' && text.startsWith(LIVE_OPEN) ? text.slice(text.indexOf(LIVE_CLOSE) + LIVE_CLOSE.length).replace(/^\n+/, '') : text);
@@ -1500,6 +1503,7 @@ const stir = desk.stir;
 const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system({ live: true })}\n\n${l.turn}\n${l.memory}`; };
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
+    newCall(); // a question from the last call isn't waiting for an answer in this one
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, router: stage0 });
   },
@@ -1519,7 +1523,7 @@ const liveCall = createLiveCall({
 const directDone = []; // what was opened this way since the main model last heard, for its next request
 async function openDirectly(text, req) {
   const app = MAC ? directRoute(text) : null; // only macOS can say here whether the app came up
-  if (!app) return false;
+  if (!app || !/^(auto|ar|en)\b/.test(speechLangId())) return false; // it answers in Arabic or English
   const { signal } = req.controller;
   if (signal.aborted) return true;
   busy = true; quiet = false; autoTurn = null; controller = req.controller;
@@ -1548,7 +1552,7 @@ async function openDirectly(text, req) {
     const sure = await cameToFront(app, { signal });
     ended(sure, result);
     logLine('tool_done', { turn, id, ms: Date.now() - t0, seen: sure });
-    lastReply = directReply(app, text, sure); lastFailed = !sure;
+    lastReply = directReply(app, text, sure, speechLangId()); lastFailed = !sure;
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
     voice?.say(lastReply); voice?.end();
     ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null } });
@@ -2679,7 +2683,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('speechlang:') && MAC) {
     const lang = id.slice(11);
     if (!SPEECH_LANGS.includes(lang)) return;
-    config.speechLang = lang; langInfo = null; saveConfig(); voiceConfig(); menu();
+    config.speechLang = lang; langInfo = null; agentStale = true; saveConfig(); voiceConfig(); menu();
   }
   else if (/^studiospeak_(short|medium|full)$/.test(id)) { config.studioSpeak = id.slice(12); speech.setStudioSpeak?.(config.studioSpeak); saveConfig(); menu(); }
   // The two master switches.

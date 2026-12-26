@@ -33,7 +33,7 @@ export const ordered = text => sequence.test(normalize(text));
 // "Also open Calculator" adds to the running task; it does not replace it.
 const addition = /(?:^| )(?:كمان|ايضا|برضو|برضه|بالاضافة|بالاضافه|وافتح|وتفتح|also|too|as well|and open|after|بعد ما|لما تخلص)(?: |$)/;
 export const adds = text => ordered(text) || addition.test(normalize(text));
-const screen = new Set(['open', 'act_in_app', 'run_command', 'write_file', 'use_connection']);
+const screen = new Set(['open', 'act_in_app', 'browser_tab', 'run_command', 'write_file', 'use_connection']);
 export const serialized = (name, text) => screen.has(name) || ordered(text);
 export const classicContext = new AsyncLocalStorage();
 

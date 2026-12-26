@@ -80,7 +80,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.match(config.systemInstruction, /keep that one language for the whole call/i);
   assert.match(config.systemInstruction, /never switch because a bit of audio was unclear/i);
   assert.match(config.systemInstruction, /only when they clearly switch themselves/i);
-  assert.doesNotMatch(config.systemInstruction, /set their language/i, "'auto' (the default) pins no language");
+  assert.doesNotMatch(config.systemInstruction, /RESPOND IN/, "'auto' (the default) pins no language");
   assert.equal(config.speechConfig.languageCode, undefined, "'auto': no language code");
   brain.stop();
 }
@@ -93,14 +93,18 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   const { t, brain } = setup({ tools, voice: 'Charon', speechLang: () => lang });
   await brain.start();
   let { config } = t.calls[0].params;
-  assert.match(config.systemInstruction, /set their language to Arabic \(Saudi Arabia\)/);
+  // Regression (2026-12-27): set to Arabic, calls opened in Spanish or English. The prompt also said to follow the
+  // language they're heard speaking, and English when unsure: only one rule now, and it comes last.
+  assert.match(config.systemInstruction, /RESPOND IN ARABIC \(SAUDI ARABIA\)\.[^\n]*$/);
+  assert.deepEqual(config.inputAudioTranscription, { languageCodes: ['ar-SA', 'en-US'] }, 'and their words are written down in it');
+  assert.doesNotMatch(config.systemInstruction, /language they're speaking|use English|unless they speak another/i);
   assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
   assert.equal(config.speechConfig.languageCode, undefined);
   brain.stop();
   lang = 'auto';
   await brain.start();
   ({ config } = t.calls[1].params);
-  assert.doesNotMatch(config.systemInstruction, /set their language/i, 'back to auto: read again on the next connect');
+  assert.doesNotMatch(config.systemInstruction, /RESPOND IN/, 'back to auto: read again on the next connect');
   brain.stop();
 }
 

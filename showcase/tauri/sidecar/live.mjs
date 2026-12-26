@@ -38,13 +38,15 @@ const b64 = (x) => (typeof x === 'string' ? x : Buffer.from(x.buffer ?? x, x.byt
 export const val = (x) => (typeof x === 'function' ? x() : x);
 
 /**
+ * languages: BCP-47 codes they speak (or a function), so their words are written down in the right language; empty: detected.
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
+export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, languages = null, connect }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
+  let hints = true; // the language codes, until the model turns them down
   const live = { state: 'closed' };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
@@ -65,12 +67,19 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
 
+  const spoken = () => (hints && val(languages)) || [];
+  // A model that refuses the codes closes the call at once: go on without them.
+  const refusedHints = (why) => {
+    if (!spoken().length || !/language|transcription|invalid argument|unknown name|unsupported/i.test(String(why ?? ''))) return false;
+    hints = false;
+    return true;
+  };
   const config = () => ({
     responseModalities: ['AUDIO'],
     ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
     systemInstruction: val(systemInstruction),
     ...(val(tools) ? { tools: val(tools) } : {}),
-    inputAudioTranscription: {},
+    inputAudioTranscription: spoken().length ? { languageCodes: spoken() } : {},
     outputAudioTranscription: {},
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: handle ? { handle } : {},
@@ -117,6 +126,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   function onClose(e) {
     const why = reasonFor(e?.reason);
     if (why) return fail(why, e.reason);
+    if (refusedHints(e?.reason)) return open(!!handle);
     if (!handle) return fail('dropped', e?.reason || `The Live call closed (code ${e?.code ?? '?'})`);
     open(true);
   }
@@ -146,6 +156,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
+      if (!reasonFor(err?.message) && refusedHints(err?.message)) return open(resuming);
       fail(reasonFor(err?.message) ?? 'network', err?.message);
     }
   }

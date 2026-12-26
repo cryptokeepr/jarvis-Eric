@@ -350,10 +350,8 @@ await cp('CP-10 Live mode switch, crop and mic: voiceMode flips, a look opens th
   brain.stop();
 }
 
-{ // langLine: 'auto' and nothing add no line; a locale is named in English; a bad code falls back to the code.
-  assert.equal(langLine('auto'), '');
-  assert.equal(langLine(''), '');
-  assert.equal(langLine(undefined), '');
+{ // langLine: 'auto' and nothing follow the speaker; a locale is named in English; a bad code falls back to the code.
+  for (const c of ['auto', '', undefined]) assert.match(langLine(c), /language they're speaking/);
   assert.match(langLine('zh-CN'), /Chinese/);
   assert.match(langLine('not a locale!!'), /not a locale!!/);
 }

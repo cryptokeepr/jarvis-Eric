@@ -41,7 +41,7 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.deepEqual(config.responseModalities, ['AUDIO']);
   assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
   assert.equal(config.systemInstruction, 'You are Jarvis.');
-  assert.deepEqual(config.inputAudioTranscription, {});
+  assert.deepEqual(config.inputAudioTranscription, {}, 'no language picked: detected');
   assert.deepEqual(config.outputAudioTranscription, {});
   assert.ok(config.contextWindowCompression.slidingWindow);
   assert.deepEqual(config.sessionResumption, {}, 'a new call has no handle yet');
@@ -273,6 +273,20 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.equal(errs.length, 1);
   assert.equal(errs[0].reason, 'key');
   assert.match(errs[0].message, /403/);
+}
+
+{ // The languages they speak go with the call; a model that turns the codes down gets the call without them.
+  const { t, out, live } = setup({ live: { languages: () => ['ar-SA', 'en-US'] } });
+  await live.start();
+  assert.deepEqual(t.calls[0].params.config.inputAudioTranscription, { languageCodes: ['ar-SA', 'en-US'] });
+  t.calls[0].drop(1007, 'Request contains an invalid argument: language_codes');
+  await tick();
+  assert.deepEqual(t.calls[1].params.config.inputAudioTranscription, {});
+  assert.ok(!out.some((e) => e.type === 'error'));
+  t.calls[1].drop(1007, 'Request contains an invalid argument');
+  await tick();
+  assert.equal(t.calls.length, 2, 'once only');
+  assert.equal(live.state, 'closed');
 }
 
 console.log('live ok');

@@ -8,6 +8,8 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { WINDOW_NOW } from './loopguard.mjs';
+import { classicContext } from './requests.mjs';
+import { destination, isHome, namedProfile, searches, SITES, siteIn, siteOf, tabLines, tabQuestion, tabsFor, unclearSearch } from './tabs.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
@@ -20,7 +22,7 @@ import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkil
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows']);
+export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'browser_tab']);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
@@ -180,9 +182,9 @@ function controlList(controls, texts = []) {
 }
 // Chrome's profile picker is up: whose profile to open is the user's choice, not the model's.
 const PROFILE = /^Open (.+) profile$/i;
-export function profileNote(app, controls) {
-  const names = BROWSERS.test(app ?? '') ? controls.map((c) => PROFILE.exec((c.label ?? '').trim())?.[1]).filter(Boolean) : [];
-  return names.length < 2 ? '' : `\nThis is the browser's profile picker (${names.join(', ')}). Unless the user named one of these profiles, don't open any: ask which one they want and stop until they answer.`;
+export function profileNote(app, controls, profiles) {
+  const names = profiles ?? (BROWSERS.test(app ?? '') ? controls.map((c) => PROFILE.exec((c.label ?? '').trim())?.[1]).filter(Boolean) : []);
+  return names.length < (profiles ? 1 : 2) ? '' : `\nThis is the browser's profile picker (${names.join(', ')}). Unless the user named one of these profiles, don't open any: ask which one they want and stop until they answer.`;
 }
 const FIELDS = /^(text field|text area|combo box|search field)$/;
 // Models send an id as the field's name ("26"): as an id it gets the same out-of-date check as any other.
@@ -358,13 +360,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         throw new Error('Accessibility is off for Jarvis, so I can\'t read or control other apps yet. I just opened System Settings → Privacy & Security → Accessibility: switch on Jarvis there, then ask again. Tell the user exactly that, briefly.');
       }
       // What an act plan did before it stopped, in the helper's words.
-      throw Object.assign(new Error(res.error || 'That did not work.'), Array.isArray(res.done) ? { done: res.done } : {});
+      throw Object.assign(new Error(res.error || 'That did not work.'), { ...(Array.isArray(res.done) ? { done: res.done } : {}), ...(Array.isArray(res.profiles) ? { profiles: res.profiles } : {}) });
     }
     return res;
   }
   async function readWindow(target = 'front', ctx) {
     ctx?.signal?.throwIfAborted();
-    const t = String(target || 'front');
+    const t = /^(current|current page|current tab)$/i.test(String(target ?? '').trim()) ? 'front' : String(target || 'front');
     const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands, ctx?.signal))) throw err;
@@ -376,7 +378,92 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
     if (!res.controls.length) return `${head}\n${res.note}`;
-    return `${head}${profileNote(res.window.app, res.controls)}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
+    return `${head}${profileNote(res.window.app, res.controls, res.profiles)}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
+  }
+  // ---------- which tab, whose profile (tabs.mjs) ----------
+  // The user's own words for this request: Live passes a way to read them (they're still being written down), Classic
+  // keeps them on the request.
+  const saidIn = (ctx) => String((typeof ctx?.said === 'function' ? ctx.said() : ctx?.said) ?? classicContext.getStore()?.text ?? '');
+  // In a call the model can act before its own transcript has caught up: give the words a moment to stop growing.
+  async function settledWords(ctx) {
+    if (typeof ctx?.said !== 'function') return saidIn(ctx);
+    let last = saidIn(ctx), still = 0;
+    for (let i = 0; i < 8 && still < 3 && !unclearSearch(last) && !destination(last); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      ctx.signal?.throwIfAborted();
+      const now = saidIn(ctx);
+      still = now === last && now ? still + 1 : 0; last = now;
+    }
+    return last;
+  }
+  const TABS = process.platform === 'darwin' && !!HANDS;
+  let lastTabs = null; // { turn, at, tabs }: what browser_tab's numbers mean
+  // The list they were asked about comes from the request before their answer, so it holds for a while; the helper goes
+  // to a tab only when it still has the listed title.
+  const listed = (n) => (lastTabs && (lastTabs.turn === turn || Date.now() - lastTabs.at < 90_000) ? lastTabs.tabs.find((x) => x.n === n) ?? null : null);
+  async function browserTabs(signal) {
+    const res = await invokeHands(['tabs'], signal);
+    const tabs = (res.tabs ?? []).map((t, i) => ({ ...t, n: i + 1 }));
+    lastTabs = { turn, at: Date.now(), tabs };
+    return tabs;
+  }
+  async function showTab(tab, ctx) {
+    agentChangesScreen();
+    lastRead = null;
+    if (lastShot) lastShot.used = true;
+    const { app, pid, window, tab: at, title } = tab;
+    await invokeHands(['show-tab', JSON.stringify({ app, pid, window, tab: at, title })], ctx?.signal);
+    return `This tab is in front now, and no new one was opened.\n${await readWindow('front', ctx)}`;
+  }
+  // A search on a site that's open in a tab they aren't on, without saying where: they're asked before anything changes.
+  // Settled once per request and wording (a Live request's words grow), so what Jarvis then opens isn't asked about.
+  // guess: the site a call is about to go to, for a Live request whose words were written down wrong (2026-12-27: 13 odd
+  // characters for "search YouTube for BMW"): then the model's own account of what they said (wanted) decides. For a
+  // link there's no such account, so the open that follows a question is taken as its answer: once, in the same call.
+  const ANSWER_MS = 90_000; // stray sounds count as turns in a call, so the wait for an answer goes by time
+  let tabCheck = { key: null, site: null, ask: null }, askedAt = 0;
+  async function askWhichTab(ctx, { guess = null, wanted } = {}) {
+    if (!TABS) return;
+    const said = await (guess ? settledWords(ctx) : saidIn(ctx));
+    const lost = typeof ctx?.said === 'function' && !!guess && !siteIn(said) && !destination(said);
+    const answered = wanted === true || (wanted === undefined && !searches(said) && Date.now() - askedAt < ANSWER_MS);
+    const site = unclearSearch(said) ?? (lost && !answered ? guess : null);
+    if (!site) { if (guess && wanted === undefined) askedAt = 0; return; }
+    const key = `${turn}|${said}`;
+    if (tabCheck.key !== key || tabCheck.site !== site) {
+      const [front, tabs] = await Promise.all([frontNow(), browserTabs(ctx?.signal).catch(() => { ctx?.signal?.throwIfAborted(); return []; })]);
+      tabCheck = { key, site, ask: siteOf(front?.url) === site ? null : tabsFor(site, tabs) };
+    }
+    if (!tabCheck.ask?.length) return;
+    if (wanted === null && !unclearSearch(said)) throw beforeRunning(`Nothing was done yet: say what ${userName} asked for with they_chose_it. true: they asked to go to that tab, or just answered that they want the open page. false: they asked for a search and didn't say which page.`);
+    askedAt = Date.now();
+    const [one] = tabCheck.ask, how = tabCheck.ask.length === 1 ? `tab: ${one.n}` : 'tab: its number';
+    throw beforeRunning(`Nothing was done yet: ${site.name} is already open and ${userName} didn't say where to search. Ask them ${tabQuestion(tabCheck.ask)} and stop until they answer. If they pick the open page, call browser_tab with ${how}, they_chose_it: true, then act_in_app with target 'current' on what it lists; if a new one, use open. Open now:\n${tabLines(tabCheck.ask)}`);
+  }
+  // Before a link opens a new tab: a site they asked to go back to, or to search in the page they're on, is used where
+  // it's open already. Returns the result when that settled it, null to open the link.
+  async function openSite(url, ctx) {
+    const site = TABS ? siteOf(url) : null;
+    if (!site) return null;
+    await askWhichTab(ctx, { guess: site });
+    const said = saidIn(ctx);
+    if (!said) return null;
+    const where = destination(said), front = where === 'new' ? null : await frontNow();
+    if (where === 'new' || (where !== 'open' && !(searches(said) && siteOf(front?.url) === site))) return null;
+    const tabs = tabsFor(site, await browserTabs(ctx?.signal).catch(() => { ctx?.signal?.throwIfAborted(); return []; }));
+    if (!tabs.length) return null;
+    // Already on it, or a search: the page's own search box, not another tab with the results.
+    if (siteOf(front?.url) === site) throw beforeRunning(`Nothing was opened: ${userName} means the ${site.name} page that's in front now. Work in it: read_window with target 'front', then act_in_app with target 'current'.`);
+    // Several: the one showing in its window is the one they left, when there's just one of those.
+    const shown = tabs.filter((t) => t.showing), one = tabs.length === 1 ? tabs[0] : shown.length === 1 ? shown[0] : null;
+    if (one && isHome(url)) return showTab(one, ctx);
+    throw beforeRunning(`Nothing was opened: ${userName} means a ${site.name} tab that's open already. Go to it with browser_tab (tab: its number), then use the page's own search box. If it isn't clear which one they mean, ask. Open now:\n${tabLines(tabs)}`);
+  }
+  // The browser asks whose profile to open: only one the user named is opened, else they're asked.
+  async function pickProfile(err, plan, ctx) {
+    const name = namedProfile(saidIn(ctx), err.profiles);
+    if (!name) throw beforeRunning(`The browser is asking which profile to open, and ${userName} hasn't named one, so I didn't choose. Ask them which one and stop until they answer. The profiles: ${err.profiles.map((n) => `"${n}"`).join(', ')}.`);
+    return invokeHands(['act', JSON.stringify({ ...plan, steps: [{ do: 'profile', text: name }] })], ctx?.signal);
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
@@ -906,6 +993,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
           if (!steps.length) return readWindow(asked === 'current' ? 'front' : asked, ctx);
           if (!allowActions()) throw new Error(actionsOff);
+          await askWhichTab(ctx);
           if (steps.some((s) => CHANGING.has(s.do))) agentChangesScreen();
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
@@ -914,13 +1002,15 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             const r = await tools.find((x) => x.name === 'open').execute({ target: url, app: /^(front|browser)$/i.test(asked) ? undefined : asked }, ctx);
             return `${r} (went straight to the address instead of typing it)`;
           }
-          const pinned = asked === 'current';
           const observed = lastRead;
+          // "current" right after reading a browser that isn't in front (the Calculator is): the page just read.
+          const behind = asked === 'current' && observed?.turn === turn && observed.target !== 'front' && BROWSERS.test(observed.app ?? '');
+          const pinned = asked === 'current' && !behind;
           if (pinned && (observed?.turn !== turn || observed.target !== 'front')) {
             throw await readFirst('Call read_window with target front before acting on the current page.', ctx);
           }
           // Stay on the exact window read for this request: an app can have several, and keystrokes must land in this one.
-          const sameApp = lastRead?.turn === turn && (asked === 'front' || (lastRead.app ?? '').toLowerCase().includes(asked.toLowerCase()) || (asked.toLowerCase() === 'browser'));
+          const sameApp = lastRead?.turn === turn && (behind || asked === 'front' || (lastRead.app ?? '').toLowerCase().includes(asked.toLowerCase()) || (asked.toLowerCase() === 'browser'));
           const t = pinned ? `window:${observed.win}` : sameApp ? `window:${lastRead.win}` : asked;
           // Ids up to the first click come from read_window; after a click the helper re-reads the page itself.
           const firstClick = steps.findIndex((s) => s.do === 'click' || s.do === 'click_text');
@@ -945,6 +1035,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
             else mapped.push(s);
           }
+          // Shortcuts written the Windows way: on a Mac ctrl+a doesn't select, so what was typed next was added on.
+          if (process.platform === 'darwin') for (const s of mapped) if (s.do === 'key') s.key = String(s.key ?? '').replace(/^\s*(?:ctrl|control)\s*\+\s*([acvxz])\s*$/i, 'cmd+$1');
           // Delete, pay, send, sign out: ask first, whatever the request was. The helper refuses these clicks without it.
           if (allowedClicks.turn !== turn) allowedClicks = { turn, keys: new Set() };
           const appName = (pinned || sameApp) && lastRead.app ? lastRead.app : asked;
@@ -975,12 +1067,16 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               throw await readFirst('The current window or tab changed. Read it again before acting.', ctx);
             }
           }
-          const act = () => runAct(plan, ctx);
+          // Typed and submitted on a web page: whether the page then went anywhere is checked before the result is read.
+          const last = mapped.filter((s) => s.do !== 'wait').at(-1), typed = mapped.some((s) => ['fill', 'type', 'set'].includes(s.do));
+          const submits = typed && BROWSERS.test(appName) && (['click', 'click_text'].includes(last?.do) || /^(return|enter)$/i.test(String(last?.key ?? '').trim()));
+          const before = submits ? (await frontNow())?.url : null;
+          const act = () => runAct(plan, ctx).catch((err) => { if (err?.profiles) return pickProfile(err, plan, ctx); throw err; });
           let res;
           try {
             try { res = await act(); }
             catch (err) {
-              if (err?.partial || pinned) throw err; // steps of it already ran: running it again would repeat them
+              if (err?.partial || err?.ranNothing || pinned) throw err; // steps of it already ran: running it again would repeat them
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
               if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, ctx?.signal)) { res = await act(); return finish(res); }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
@@ -994,17 +1090,55 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           }
           return finish(res);
           async function finish(res) {
+            // Regression (2026-12-27, Live): YouTube shows its results a second or two after Return. The old page came back,
+            // so the model thought nothing had happened and typed the search again and again.
+            let went = '';
+            if (before && res.controls) {
+              let page = null;
+              for (let i = 0; i < 12 && !(page?.url && page.url !== before); i++) { await new Promise((r) => setTimeout(r, 250)); ctx?.signal?.throwIfAborted(); page = await frontNow(); }
+              if (page?.url && page.url !== before) {
+                await new Promise((r) => setTimeout(r, 700));
+                ctx?.signal?.throwIfAborted();
+                const now = await hands('ui', `window:${res.window.id}`).catch(() => null);
+                if (now?.controls) res = { ...res, window: now.window, controls: now.controls, texts: now.texts, profiles: now.profiles };
+                went = '\nIt was submitted and the page changed: this is the new one. Don\'t type or submit it again.';
+              } else went = '\nThe page\'s address is still the same. Look at the page before trying again: it may have worked without a new address.';
+            }
             // Typing the helper couldn't read back (a field with no value to check, hands/main.swift TYPED_UNCONFIRMED):
             // it may not have landed, so the model looks before saying anything was sent.
             const note = (res.done ?? []).some((d) => /couldn't confirm the field took it/.test(d))
               ? '\nNot confirmed: the typed text couldn\'t be read back, so it may not be there. take_screenshot and check the text is in the field (or posted, with the box cleared) before telling the user it was done, sent or replied; if it isn\'t, say so.' : '';
             if (!res.controls) return `In ${res.window.app}: ${res.done.join(', ')}.${note}`;
             await remember(res, pinned ? 'front' : asked);
-            return `In ${res.window.app}: ${res.done.join(', ')}.${note}${profileNote(res.window.app, res.controls)}\nNow showing: ${res.window.title || res.window.app}\n${controlList(res.controls, res.texts)}`;
+            return `In ${res.window.app}: ${res.done.join(', ')}.${note}${went}${profileNote(res.window.app, res.controls, res.profiles)}\nNow showing: ${res.window.title || res.window.app}\n${controlList(res.controls, res.texts)}`;
           }
         },
       },
     ] : []),
+    ...(TABS ? [{
+      name: 'browser_tab',
+      description: "See the user's open browser tabs, or go to one of them: 'go back to YouTube', 'the first tab', or their answer that they want the page that's already open. find: a site or words from the tab's title, to list only those. go: true switches at once when just one tab matches. tab: the number from the list. Going to a tab never opens a new one, and the result lists that page's controls, so act_in_app with target 'current' can follow right away. If several match and it isn't clear which one they mean, ask. For a new tab use open. they_chose_it: true only when they asked for that tab itself (\"go back to YouTube\") or answered that they want the open page. A plain \"search YouTube for BMW\" is false: they didn't say which page.",
+      parameters: z.object({ find: z.string().max(100).optional(), go: z.boolean().optional(), tab: z.number().int().optional(), they_chose_it: z.boolean().optional() }),
+      executionMode: 'sequential',
+      execute: async ({ find, go, tab, they_chose_it: wanted }, ctx) => {
+        if (tab != null || go) {
+          if (!allowActions()) throw new Error(actionsOff);
+          const aim = listed(tab);
+          await askWhichTab(ctx, { guess: siteIn(find ?? '') ?? SITES.find((s) => aim && tabsFor(s, [aim]).length) ?? null, wanted: wanted ?? null });
+        }
+        if (tab != null) {
+          const t = listed(tab);
+          if (t) return showTab(t, ctx);
+          throw beforeRunning(`No tab has that number. The tabs now:\n${tabLines(await browserTabs(ctx?.signal)) || 'none'}`);
+        }
+        const all = await browserTabs(ctx?.signal);
+        const q = String(find ?? '').trim(), site = q && siteIn(q);
+        const hits = !q ? all : site ? tabsFor(site, all) : all.filter((t) => String(t.title ?? '').toLowerCase().includes(q.toLowerCase()));
+        if (!hits.length) return q ? `No open tab matches "${q}"${all.length ? `. Open now:\n${tabLines(all)}` : ' (no browser tabs are open).'}` : 'No browser tabs are open.';
+        if (go && hits.length === 1) return showTab(hits[0], ctx);
+        return `${go ? 'Several match, so I stayed where I was.\n' : ''}${tabLines(hits)}`;
+      },
+    }] : []),
     {
       name: 'draw',
       description: `Draw on the user's screen while you talk. Your Jarvis turns into its cursor and draws with its tip, each beat's marks paced to its spoken line (also shown as a caption). One call holds a whole explanation or walkthrough.
@@ -1118,6 +1252,8 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);
         signal?.throwIfAborted();
         allowed(checkOpen(t, HOME, { executable: isFile }));
+        const there = await openSite(t, ctx);
+        if (there) return there;
         agentChangesScreen();
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
@@ -1335,5 +1471,5 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
+  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn, newCall: () => { askedAt = 0; lastTabs = null; } };
 }

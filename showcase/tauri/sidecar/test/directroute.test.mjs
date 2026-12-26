@@ -42,6 +42,9 @@ assert.deepEqual([decideByRules('طيب الحين افتح لي التقويم'
 assert.match(directReply(DIRECT_APPS.calculator, 'افتح الحاسبة', true), /الحاسبة/);
 assert.equal(directReply(DIRECT_APPS.calculator, 'open calculator', true), 'Calculator is open.');
 assert.match(directReply(DIRECT_APPS.calculator, 'open calculator', false), /haven't seen/);
+// A language picked in settings wins over the one they asked in.
+assert.match(directReply(DIRECT_APPS.calculator, 'open calculator', true, 'ar-SA'), /الحاسبة/);
+assert.equal(directReply(DIRECT_APPS.calculator, 'افتح الحاسبة', true, 'en-US'), 'Calculator is open.');
 
 if (process.platform === 'darwin') await (await import('./directroute-e2e.mjs')).default();
 console.log('directroute: ok');

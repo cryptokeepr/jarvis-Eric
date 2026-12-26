@@ -12,9 +12,10 @@ import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { adds, correction, directOpen, executeStep, namedApps, onlyOpens, opened, replacementOpen, requestScope, serialized, wantsApp } from './requests.mjs';
+import { fixedLanguageRule, spokenLanguages } from './language.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
-export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. A standalone request to open another app during a task replaces that task. Stop after opening it unless they request more. When they correct themselves (لا، بدل كذا or no, instead), call only the replacement once. Never resume cancelled steps. Mention any already completed action when relevant. For an app name use open with the name in target. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. A standalone request to open another app during a task replaces that task. Stop after opening it unless they request more. When they correct themselves (لا، بدل كذا or no, instead), call only the replacement once. Never resume cancelled steps. Mention any already completed action when relevant. For an app name use open with the name in target. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one).`;
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
@@ -35,13 +36,9 @@ const parse = (tool, args) => {
   }
 };
 
-// A chosen speech language (a locale like 'ar-SA'), as a prompt line; '' for 'auto'.
-export const langLine = (code) => {
-  if (!code || code === 'auto') return '';
-  let name = code;
-  try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code; } catch {}
-  return `\nThey've set their language to ${name}: reply in it unless they speak another.`;
-};
+// The call's language, last in the prompt. One rule or the other: with both, she followed whichever language she thought
+// she heard, and a call set to Arabic opened in Spanish (2026-12-27).
+export const langLine = (code) => `\n${fixedLanguageRule(code) || "Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English."}`;
 
 /**
  * tools: the tool array (or a function returning it, read on every connect and call). system: a function returning the
@@ -64,7 +61,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   // utterance is the old task, even inside the same unfinished Live turn.
   let utterance = 0;
   const CANCELLED = 'The earlier desktop task was cancelled. Do not resume it unless they ask again.';
-  const desktop = new Set(['open', 'read_window', 'act_in_app']);
+  const desktop = new Set(['open', 'read_window', 'act_in_app', 'browser_tab']);
   // Transcripts vary too much to be the only trigger. When they spoke and the
   // model answers by opening something, the desktop work from before is replaced.
   // Background work (a search, an agent) keeps going.
@@ -125,6 +122,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     ...liveOpts,
     systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
     tools: () => liveDeclarations(val(tools), slow),
+    languages: () => spokenLanguages(val(speechLang)),
     emit: (e) => {
       if (e.type === 'turn') {
         captionStart = 0;
@@ -193,7 +191,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   async function run({ id, name, args }, owner) {
     const ac = new AbortController();
     const key = id ?? Symbol(name);
-    if (['open', 'read_window', 'act_in_app'].includes(name)) owner.desktopWork = true;
+    if (desktop.has(name)) owner.desktopWork = true;
     if (name === 'open') (owner.launched ??= []).push(opened(args), opened({ target: args?.app }));
     running.set(key, { ac, owner, id, name, utterance });
     emit({ type: 'tool', id, name, args, requestId: owner.id });
@@ -210,7 +208,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
           const parsed = parse(tool, input);
           dispatched = true;
           emit({ type: 'dispatch', id, requestId: owner.id });
-          return tool.execute(parsed, { signal: ac.signal, toolCallId: id, requestId: owner.id });
+          return tool.execute(parsed, { signal: ac.signal, toolCallId: id, requestId: owner.id, said: () => owner.text });
         });
         ac.signal.throwIfAborted();
         const content = typeof raw === 'string' ? raw : raw?.content ?? '';

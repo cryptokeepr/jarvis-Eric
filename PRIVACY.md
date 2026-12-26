@@ -19,7 +19,7 @@ key) receives:
 - your messages and the conversation so far
 - a "live state" block: the date and time, your time zone, the name or title of the app and window in front,
   and the facts and commitments Jarvis has saved in memory
-- screenshots or window text, when Jarvis looks at your screen to answer
+- screenshots or window text and the titles of open browser tabs, when Jarvis looks at your screen to answer
 
 Jarvis uses its configured text model to extract useful preferences and project checkpoints after completed
 Classic requests and at the end of a Live call. With only a Live Gemini key configured, it uses Gemini for

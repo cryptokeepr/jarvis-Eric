@@ -44,9 +44,9 @@ export async function cameToFront(app, { signal, front = frontBundle, waitMs = 5
   }
 }
 
-/** What to say, in the language they asked in. */
-export function directReply(app, text, sure) {
-  const arabic = /\p{Script=Arabic}/u.test(text);
+/** What to say, in the language picked in settings, else the one they asked in. */
+export function directReply(app, text, sure, lang = 'auto') {
+  const arabic = lang === 'auto' ? /\p{Script=Arabic}/u.test(text) : /^ar\b/.test(lang);
   if (sure) return arabic ? `فتحت لك ${app.ar}.` : `${app.target} is open.`;
   return arabic ? `طلبت فتح ${app.ar}، لكن ما شفت التطبيق ظهر قدامك للحين.` : `I asked for ${app.target} to open, but I haven't seen it come up yet.`;
 }
