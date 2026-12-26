@@ -82,22 +82,22 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) handle = m.sessionResumptionUpdate.newHandle;
     if (m.goAway) { if (handle) open(true); return; }
     if (userTurn && m.serverContent?.inputTranscription?.text) { userTurn = false; emit({ type: 'turn' }); }
+    const c = m.serverContent;
+    if (c?.interrupted) {
+      emit({ type: 'interrupted' });
+      audioOut = false; said = ''; turn++;
+      setState('listening');
+    }
+    if (c?.inputTranscription?.text) {
+      heard += c.inputTranscription.text;
+      emit({ type: 'caption', who: 'user', text: heard, done: false });
+    }
     if (m.toolCall) {
       setState('thinking');
       emit({ type: 'toolCall', calls: (m.toolCall.functionCalls ?? []).map(({ id, name, args }) => ({ id, name, args: args ?? {} })) });
     }
     if (m.toolCallCancellation) emit({ type: 'toolCancel', ids: m.toolCallCancellation.ids ?? [] });
-    const c = m.serverContent;
     if (!c) return;
-    if (c.interrupted) {
-      emit({ type: 'interrupted' });
-      audioOut = false; said = ''; turn++;
-      setState('listening');
-    }
-    if (c.inputTranscription?.text) {
-      heard += c.inputTranscription.text;
-      emit({ type: 'caption', who: 'user', text: heard, done: false });
-    }
     for (const p of c.modelTurn?.parts ?? []) {
       const d = p.inlineData;
       if (!d?.data || !/^audio\//.test(d.mimeType ?? '')) continue;
@@ -154,7 +154,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   return Object.assign(live, {
     async start() {
       if (!stopped) return;
-      stopped = false; handle = null; tries = 0; userTurn = true;
+      stopped = false; heard = said = ''; handle = null; tries = 0; userTurn = true;
       await open(false);
     },
     stop() {

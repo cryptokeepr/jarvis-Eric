@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { guardTools } from '../loopguard.mjs';
 import { createTools } from '../tools.mjs';
 import { createLiveBrain, liveDeclarations } from '../livebrain.mjs';
 import { SLOW_TOOLS } from '../tools.mjs';
@@ -257,6 +258,389 @@ for (const { skipAllow, answer, runs, asks } of [
   assert.ok(!answered().includes('r2'), 'the cancelled call gets no answer');
   assert.equal(out.find((e) => e.type === 'toolEnd' && e.id === 'r2')?.ok, false);
   brain.stop();
+}
+
+
+{ // Same Live packet as the observed double open. Captions can arrive in fragments.
+  const effects = [];
+  const open = { name: 'open', description: 'Open', parameters: z.object({ target: z.string(), app: z.string().optional() }),
+    execute: async ({ target }) => { effects.push(target); return 'Opened ' + target; } };
+  const { t, brain } = setup({ tools: [open] });
+  await brain.start();
+  const s = t.calls[0], hear = (text) => s.server({ serverContent: { inputTranscription: { text } } });
+  const item = (id, target) => ({ id, name: 'open', args: { target } });
+  hear('افتح يوتيوب، لا، بدل كذا');
+  s.server({ serverContent: { inputTranscription: { text: ' افتح الآلة الحاسبة' } },
+    toolCall: { functionCalls: [item('old', 'https://www.youtube.com'), item('new', 'Calculator')] } });
+  await until(() => responses(s).length >= 1);
+  assert.deepEqual(effects, ['Calculator']);
+  hear(' لا، بدل كذا افتح الآلة الحاسبة');
+  callTool(s, 'dup', 'open', { app: 'Calculator', target: 'Calculator' });
+  await until(() => responses(s).some(r => r.id === 'dup'));
+  assert.deepEqual(effects, ['Calculator']);
+  hear(' لا بدل كذا افتح التقويم');
+  callTool(s, 'last', 'open', { target: 'Calendar' });
+  await until(() => responses(s).some(r => r.id === 'last'));
+  assert.deepEqual(effects, ['Calculator', 'Calendar']);
+  assert.match(JSON.stringify(responses(s).find(r => r.id === 'last')), /Calculator/);
+  brain.stop();
+}
+
+{ // A replacement stops in-flight work and its queued follow-up, even without provider cancellation.
+  let release, oldSignal;
+  const effects = [];
+  const open = { name: 'open', description: 'Open', parameters: z.object({ target: z.string() }),
+    execute: async ({ target }, { signal }) => {
+      if (target === 'Calendar') { oldSignal = signal; await new Promise(r => { release = r; }); }
+      signal.throwIfAborted();
+      effects.push(target);
+      return target;
+    } };
+  const { t, brain } = setup({ tools: [open] });
+  await brain.start();
+  const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+  hear('افتح التقويم ثم افتح يوتيوب');
+  s.server({ toolCall: { functionCalls: ['Calendar', 'YouTube'].map(target => ({ id: target, name: 'open', args: { target } })) } });
+  await until(() => release);
+  assert.deepEqual(effects, []);
+  hear(' لا، بدل كذا افتح الحاسبة');
+  assert.ok(oldSignal.aborted);
+  release();
+  callTool(s, 'new', 'open', { target: 'Calculator' });
+  await until(() => responses(s).length);
+  assert.deepEqual(effects, ['Calculator']);
+  assert.deepEqual(responses(s).map(r => r.id), ['new']);
+  brain.stop();
+}
+
+{ // Correction before dispatch, including the empty target observed in Live.
+  const effects = [];
+  const open = { name: 'open', description: 'Open', parameters: z.object({ target: z.string() }),
+    execute: async ({ target }) => { effects.push(target); return target; } };
+  const { t, brain } = setup({ tools: [open] });
+  await brain.start();
+  const s = t.calls[0];
+  const hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+  hear('افتح التقويم');
+  callTool(s, 'before', 'open', { target: 'Calendar' });
+  hear(' لا، بدل كذا');
+  callTool(s, 'too-early', 'open', { target: 'Calendar' });
+  await until(() => responses(s).length);
+  assert.deepEqual(effects, []);
+  hear(' افتح الآلة الحاسبة');
+  callTool(s, 'replacement', 'open', { app: 'Calculator', target: '' });
+  await until(() => responses(s).some(r => r.id === 'replacement'));
+  assert.deepEqual(effects, ['Calculator']);
+  assert.ok(!responses(s).some(r => r.id === 'before'));
+  brain.stop();
+}
+
+{ // A completed effect is not rolled back. A late result in the same group is suppressed.
+  const effects = [];
+  let release;
+  const open = { name: 'open', description: 'Open', parameters: z.object({ target: z.string() }),
+    execute: async ({ target }) => { effects.push(target); return 'Opened ' + target; } };
+  const hold = { name: 'hold', description: 'hold', parameters: z.object({}), execute: () => new Promise(r => { release = r; }) };
+  const { t, brain } = setup({ tools: [open, hold] });
+  await brain.start();
+  const s = t.calls[0];
+  s.server({ serverContent: { inputTranscription: { text: 'Open Calendar' } } });
+  s.server({ toolCall: { functionCalls: [{ id: 'a', name: 'open', args: { target: 'Calendar' } }, { id: 'b', name: 'hold', args: {} }] } });
+  await until(() => effects.length && release);
+  s.server({ serverContent: { turnComplete: true } });
+  s.server({ serverContent: { inputTranscription: { text: 'No,' } } });
+  s.server({ serverContent: { inputTranscription: { text: ' instead open Calculator' } } });
+  release('late');
+  callTool(s, 'c', 'open', { target: 'Calculator' });
+  await until(() => responses(s).length);
+  assert.deepEqual(effects, ['Calendar', 'Calculator']);
+  assert.deepEqual(responses(s).map(r => r.id), ['c']);
+  assert.match(responses(s)[0].response.previousEffect, /Calendar/);
+  brain.stop();
+}
+
+{ // Ordered dependencies cross the Live blocking/non-blocking response groups.
+  const effects = [];
+  let release;
+  const tools = ['open', 'act_in_app'].map(name => ({ name, description: name, parameters: z.object({}),
+    execute: async () => { if (name === 'open') await new Promise(r => { release = r; }); effects.push(name); return name; } }));
+  const { t, brain } = setup({ tools });
+  await brain.start();
+  const s = t.calls[0];
+  s.server({ serverContent: { inputTranscription: { text: 'افتح سفاري ثم ابحث عن الطقس' } } });
+  const packet = { toolCall: { functionCalls: tools.map(({ name }) => ({ id: name, name, args: {} })) } };
+  s.server(packet);
+  await until(() => release);
+  assert.deepEqual(effects, []);
+  release();
+  await until(() => responses(s).length === 2);
+  s.server(packet);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(effects, ['open', 'act_in_app']);
+  brain.stop();
+}
+
+// 18:08: a late browser result and brand new calls under the calculator request.
+for (const boundary of ['turnComplete', 'interrupted']) {
+  let release, signal;
+  const effects = [];
+  const tools = ['open', 'read_window', 'act_in_app'].map(name => ({
+    name, description: name, parameters: z.object({}),
+    execute: async (_, ctx) => {
+      effects.push(ctx.toolCallId);
+      if (ctx.toolCallId === 'fill') {
+        signal = ctx.signal;
+        await new Promise(r => { release = r; }); // native result arrives even after abort
+      }
+      return name;
+    },
+  }));
+  const { t, brain, out } = setup({ tools });
+  await brain.start();
+  const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+  hear('افتح يوتيوب ثم ابحث عن BMW');
+  callTool(s, 'fill', 'act_in_app', {});
+  callTool(s, 'queued', 'act_in_app', {});
+  await until(() => release);
+  s.server({ serverContent: { [boundary]: true } });
+  hear('افتح لي ');
+  assert.equal(signal.aborted, false);
+  hear('الآلة الحاسبة');
+  callTool(s, 'calc', 'open', { target: 'Calculator' });
+  await until(() => responses(s).some(r => r.id === 'calc'));
+  release();
+  if (boundary === 'interrupted') hear(' افتح لي الآلة الحاسبة');
+  callTool(s, 'retry', 'act_in_app', {});
+  callTool(s, 'read', 'read_window', {});
+  callTool(s, 'repeat', 'open', { target: 'Calculator' });
+  await until(() => responses(s).some(r => r.id === 'repeat'));
+  assert.deepEqual(effects, ['fill', 'calc']);
+  assert.ok(signal.aborted);
+  assert.ok(!responses(s).some(r => ['fill', 'queued'].includes(r.id)));
+  assert.equal(out.filter(e => e.type === 'replacement').length, 1);
+  s.server({ serverContent: { turnComplete: true } });
+  hear('ابحث عن BMW في يوتيوب');
+  callTool(s, 'fresh', 'act_in_app', {});
+  await until(() => responses(s).some(r => r.id === 'fresh'));
+  assert.deepEqual(effects, ['fill', 'calc', 'fresh']);
+  brain.stop();
+}
+
+// 20:01: Calculator opened in a new turn, but its transcript matched no known
+// phrase, so the old fill kept running and pressed Return five seconds later.
+// The model's own open is the evidence then, whatever words were transcribed.
+for (const boundary of ['turnComplete', 'interrupted']) {
+  for (const [text, stops, target = 'Calculator'] of [
+    ['طيب افتح لي الحاسبة الحين', true],
+    ['الحاسبة', true],
+    ['افتحلي الاله الحاسبه يا جارفيس', true],
+    ['put the calculator up', true],
+    ['افتح برنامج غير معروف', true, 'Notes'],
+    ['وبعدين افتح الحاسبة', false],
+    ['كمان افتح الحاسبة', false],
+    ['وافتح الحاسبة', false],
+    ['also open the calculator', false],
+    ['open the calculator too', false],
+  ]) {
+    let release, signal;
+    const effects = [];
+    const tools = ['open', 'act_in_app', 'web_search'].map(name => ({
+      name, description: name, parameters: z.object({ target: z.string().optional() }),
+      execute: async (_, ctx) => {
+        effects.push(ctx.toolCallId);
+        if (ctx.toolCallId === 'fill') { signal = ctx.signal; await new Promise(r => { release = r; }); }
+        if (ctx.toolCallId === 'research') await new Promise(r => setTimeout(r, 30));
+        return name;
+      },
+    }));
+    const { t, brain, out } = setup({ tools });
+    const label = `${boundary}: ${text}`;
+    await brain.start();
+    const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+    hear('افتح يوتيوب ثم ابحث عن BMW');
+    callTool(s, 'fill', 'act_in_app', {});
+    callTool(s, 'queued', 'act_in_app', {});
+    callTool(s, 'research', 'web_search', {});
+    await until(() => release);
+    s.server({ serverContent: { [boundary]: true } });
+    hear(text);
+    callTool(s, 'calc', 'open', { target });
+    if (!stops) release();
+    await until(() => responses(s).some(r => r.id === 'calc'));
+    assert.equal(signal.aborted, stops, label);
+    if (stops) release();
+    await until(() => responses(s).some(r => r.id === 'research')); // background work is not the replaced task
+    assert.deepEqual(effects.filter(id => id !== 'research'), stops ? ['fill', 'calc'] : effects.filter(id => id !== 'research'), label);
+    assert.equal(effects.includes('queued'), !stops, label);
+    assert.equal(out.filter(e => e.type === 'cancelled').length, stops ? 2 : 0, label);
+    const answer = responses(s).find(r => r.id === 'calc').response;
+    assert.equal(/cancelled/.test(answer.note ?? ''), stops, label);
+    // The rest of the transcript arriving late must not replace the replacement.
+    hear(' افتح الحاسبة');
+    callTool(s, 'again', 'open', { target });
+    await until(() => responses(s).some(r => r.id === 'again'));
+    if (stops && target === 'Calculator') assert.equal(effects.includes('again'), false, label);
+    // A new request afterwards is free to act in an app again.
+    s.server({ serverContent: { turnComplete: true } });
+    hear('ابحث عن BMW في يوتيوب');
+    callTool(s, 'fresh', 'act_in_app', {});
+    await until(() => responses(s).some(r => r.id === 'fresh'));
+    assert.ok(effects.includes('fresh'), label);
+    brain.stop();
+  }
+}
+
+// 20:18: the words arrived during the fill, but Gemini held its open until the
+// fill had finished. The transcript alone has to stop the old task in time.
+for (const boundary of ['turnComplete', 'interrupted']) {
+  for (const [text, stops, more = []] of [
+    ['طيب خلاص أبغى الحاسبة الحين', true],
+    ['طيب خلاص ابغا الآلة الحاسبة', true],
+    ['عطني الحاسبة بدالها', true],
+    ['actually I want the calculator', true],
+    ['افتح الحاسبة واكتب خمسة', true, ['type']],
+    ['كمان أبغى الحاسبة', false],
+    ['ما أبغى الحاسبة', false],
+    ['لا تفتح الحاسبة', false],
+    ["I don't want the calculator", false],
+    ['أبغى نتائج يوتيوب الجديدة', false], // the app already in use: a refinement, not a switch
+    ['وش هي الحاسبة', false],
+  ]) {
+    let release, signal;
+    const effects = [], label = `${boundary}: ${text}`;
+    const tools = ['open', 'act_in_app'].map(name => ({ name, description: name, parameters: z.object({ target: z.string().optional() }),
+      execute: async (_, ctx) => {
+        effects.push(ctx.toolCallId);
+        if (ctx.toolCallId === 'fill') { signal = ctx.signal; await new Promise(r => { release = r; }); }
+        return name;
+      } }));
+    const { t, brain, out } = setup({ tools });
+    await brain.start();
+    const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+    hear('افتح يوتيوب وابحث عن BMW');
+    callTool(s, 'fill', 'act_in_app', {});
+    await until(() => release);
+    s.server({ serverContent: { [boundary]: true } });
+    for (const piece of text.split(/(?= )/)) hear(piece);
+    assert.equal(signal.aborted, stops, label); // before any tool call
+    release();
+    if (stops) {
+      callTool(s, 'calc', 'open', { target: 'Calculator' });
+      callTool(s, 'type', 'act_in_app', {});
+      callTool(s, 'again', 'open', { target: 'Calculator' });
+      await until(() => responses(s).some(r => r.id === 'again') && responses(s).some(r => r.id === 'type'));
+      assert.deepEqual(effects, ['fill', 'calc', ...more], label);
+      assert.equal(out.filter(e => e.type === 'replacement').length, 1, label);
+    }
+    brain.stop();
+  }
+}
+
+// 20:31: "open Calculator" then "open Edge" in one breath. The model heard both,
+// but the transcript still ended at Calculator, and Edge was refused.
+{
+  const run = async (prior, text, targets) => {
+    const effects = [];
+    const tools = ['open', 'act_in_app'].map(name => ({ name, description: name, parameters: z.object({ target: z.string().optional(), app: z.string().optional() }),
+      execute: async args => { effects.push(args.target ?? name); return name; } }));
+    const { t, brain } = setup({ tools });
+    await brain.start();
+    const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+    hear(prior.text);
+    callTool(s, 'prior', 'open', prior.args);
+    await until(() => responses(s).length === 1);
+    s.server({ serverContent: { turnComplete: true } });
+    hear(text);
+    s.server({ toolCall: { functionCalls: targets.map((args, i) => ({ id: `n${i}`, name: args.do ?? 'open', args })) } });
+    await until(() => responses(s).length === 1 + targets.length);
+    brain.stop();
+    return effects.slice(1);
+  };
+  const calendar = { text: 'افتح التقويم', args: { target: 'Calendar' } };
+  const youtube = { text: 'افتح يوتيوب في كروم وابحث عن BMW', args: { target: 'https://www.youtube.com', app: 'Google Chrome' } };
+  const calc = { target: 'Calculator' }, edge = { target: 'Microsoft Edge' };
+  assert.deepEqual(await run(calendar, 'افتح الآلة الحاسبة', [calc, edge, edge]), ['Calculator', 'Microsoft Edge']);
+  // The old task still can't come back that way, and a wrong app alone is still refused.
+  assert.deepEqual(await run(youtube, 'افتح الآلة الحاسبة', [calc, { target: 'https://www.youtube.com' },
+    { target: 'https://www.youtube.com/results?q=BMW', app: 'Microsoft Edge' }, { target: 'Google Chrome' }, { do: 'act_in_app' }]), ['Calculator']);
+  assert.deepEqual(await run(youtube, 'افتح الآلة الحاسبة', [{ target: 'Calendar' }]), []);
+  assert.deepEqual(await run(calendar, 'لا، بدل كذا افتح الآلة الحاسبة', [calc, edge]), ['Calculator']);
+}
+
+// A compound replacement cancels the old task and still runs its own steps.
+{
+  let release, signal;
+  const effects = [];
+  const tools = ['open', 'act_in_app'].map(name => ({ name, description: name, parameters: z.object({ target: z.string().optional() }),
+    execute: async (_, ctx) => {
+      effects.push(ctx.toolCallId);
+      if (ctx.toolCallId === 'fill') { signal = ctx.signal; await new Promise(r => { release = r; }); }
+      return name;
+    } }));
+  const { t, brain } = setup({ tools });
+  await brain.start();
+  const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+  hear('ابحث عن BMW في يوتيوب');
+  callTool(s, 'fill', 'act_in_app', {});
+  await until(() => release);
+  s.server({ serverContent: { turnComplete: true } });
+  hear('افتح سفاري وابحث عن الطقس');
+  callTool(s, 'safari', 'open', { target: 'Safari' });
+  callTool(s, 'weather', 'act_in_app', {});
+  await until(() => responses(s).some(r => r.id === 'weather'));
+  assert.ok(signal.aborted);
+  assert.deepEqual(effects, ['fill', 'safari', 'weather']);
+  release();
+  brain.stop();
+}
+
+// A new utterance can extend a standalone app name into a multi-step task.
+{
+  const effects = [];
+  const tools = ['open', 'act_in_app'].map(name => ({ name, description: name, parameters: z.object({}),
+    execute: async (_, ctx) => { effects.push(ctx.toolCallId); return name; } }));
+  const { t, brain } = setup({ tools });
+  await brain.start();
+  const s = t.calls[0], hear = text => s.server({ serverContent: { inputTranscription: { text } } });
+  hear('افتح التقويم');
+  callTool(s, 'calendar', 'open', { target: 'Calendar' });
+  await until(() => responses(s).length);
+  s.server({ serverContent: { turnComplete: true } });
+  hear('افتح سفاري');
+  hear(' ثم ابحث عن الطقس');
+  callTool(s, 'safari', 'open', { target: 'Safari' });
+  callTool(s, 'weather', 'act_in_app', {});
+  await until(() => responses(s).length === 3);
+  assert.deepEqual(effects, ['calendar', 'safari', 'weather']);
+  brain.stop();
+}
+
+// Exercise the real Mac open adapter and safety guard. Replace only the OS
+// launcher; never open a real app, even on a failed assertion.
+if (process.platform === 'darwin') {
+  const dir = tmp(), original = process.env.PATH;
+  const { tools } = createTools({ ...base, ask: async () => null });
+  const { t, brain, out } = setup({ tools: guardTools(tools) });
+  try {
+    fs.writeFileSync(path.join(dir, 'open'), '#!/bin/sh\necho "$@" >> "$0.log"\n', { mode: 0o700 });
+    process.env.PATH = dir;
+    await brain.start();
+    const s = t.calls[0];
+    s.server({ serverContent: { inputTranscription: { text: 'افتح يوتيوب لا بدل كذا افتح الآلة الحاسبة' } },
+      toolCall: { functionCalls: [
+        { id: 'web', name: 'open', args: { target: 'https://www.youtube.com' } },
+        { id: 'app', name: 'open', args: { app: 'Calculator', target: '' } },
+        { id: 'again', name: 'open', args: { target: 'Calculator' } },
+      ] } });
+    await until(() => responses(s).length === 3);
+    assert.equal(fs.readFileSync(path.join(dir, 'open.log'), 'utf8'), '-a Calculator\n');
+    assert.deepEqual(out.filter(e => e.type === 'dispatch').map(e => e.id), ['app']);
+    assert.deepEqual(out.filter(e => e.type === 'skipped').map(e => e.cause), ['rejected', 'duplicate']);
+  } finally {
+    process.env.PATH = original;
+    brain.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log('livebrain: ok');

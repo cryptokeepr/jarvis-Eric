@@ -83,8 +83,10 @@ assert.equal(LOOP_LIMIT, 3);
   const { state, call } = setup();
   const tools = guardTools([{ name: 'act_in_app', execute: async () => { state.runs++; return 'same'; } }]);
   const ac = new AbortController(); ac.abort();
-  for (let i = 0; i < 5; i++) await tools[0].execute(scroll(), { signal: ac.signal });
-  assert.equal(state.runs, 5);
+  for (let i = 0; i < 5; i++) await assert.rejects(tools[0].execute(scroll(), { signal: ac.signal }), { name: 'AbortError' });
+  assert.equal(state.runs, 0);
+  await tools[0].execute(scroll(), {});
+  assert.equal(state.runs, 1, 'cancelled attempts never consume the next request’s loop budget');
   void call;
 }
 

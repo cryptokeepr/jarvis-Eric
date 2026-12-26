@@ -67,7 +67,10 @@ import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
+import { classicRequests, correction } from './requests.mjs';
 import { guardTools } from './loopguard.mjs';
+import { decisionProvider } from './decisionmodels.mjs';
+import { createDecisionRouter } from './decisionrouter.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
@@ -131,6 +134,7 @@ const DEFAULTS = {
   provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
+  decisionRouter: null, // Stage 0 (decisionrouter.mjs), observing: { enabled, provider: 'rules' | 'gemini-decision-2' | 'laya' | 'jev', laya, jev }; null = local rules only
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
   subagents: false, // the master switch for subagents: specialists the chat hands background work to (subagents.mjs)
   delegate: 'ask', // 'ask': hand work to subagents only when they ask for an agent or background work; 'auto': also by itself
@@ -560,8 +564,12 @@ const STICKY_MS = 3 * 60_000;
 let stickyUntil = 0, stickyPick = null, restoreTimer = null;
 const limits = createLimits();
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
-let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
-let retryNext = null;
+const requests = classicRequests();
+// Stage 0 (decisionrouter.mjs), observing: proposes a route for each request and logs it beside what really happened.
+const stage0 = createDecisionRouter({ log: (kind, data) => logLine(kind, data), front: () => stage0Front(), on: () => config.decisionRouter?.enabled !== false, model: () => decisionProvider(config.decisionRouter, { key: decisionKey }) });
+// The front window already looked up for the request (talking, typing), else a look of its own.
+const stage0Front = () => (frontSoon && Date.now() - frontSoon.at < 8000 ? frontSoon.p : whereNow());
+const decisionKey = async (id) => (id === 'gemini' ? (await voiceKey('gemini'))[0] : secrets.get(`decision-${id}`));
 // The subagents that can be handed work now: the models picked for them, else hybrid's for their kind of job.
 const crewNow = () => (config.subagents ? activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null) : []);
 // Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open.
@@ -614,7 +622,7 @@ function armRestore() {
  * Before a turn: pick the model it runs on and say what handoff note (if any) it needs: { reason, from, kind, untilText }
  * or null. `text` is what they said; system lines ("(Reminder…)") and chit-chat never switch anything.
  */
-function routeForTurn(text) {
+function routeForTurn(text, retryInfo) {
   const t = String(text ?? ''), system = !t || t.startsWith('(');
   const dflt = defaultSpecPick(), prev = routed?.spec ?? dflt.spec, prevSlot = routed?.slot ?? 'default';
   turnNamed = null;
@@ -883,7 +891,7 @@ ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${f
 // Lite mode (#73, lite.mjs): a lighter agent for small and local models.
 const litePrompt = () => liteSystem({ name: lookName(), body: LOOK_BODY[config.look] ?? LOOK_BODY.jarvis, style: LOOK_STYLE[config.look], user: userName, version: VERSION, panel: PANEL, voice: VOICE_ON() });
 const REPLY_LANGUAGE_RULE = `Write replies in the language of the user's own latest request. Follow their explicit reply-language preference. Arabic requests use natural Arabic even if app titles, channel names, or tool results are in another language. An isolated name, quote, or unclear fragment is not a language switch. Keep exact names and identifiers intact.`;
-const CURRENT_PAGE_RULE = `When the user requests a search in the current page or search box, use read_window with target 'front', then act_in_app with target 'current' to fill the observed in-page search field and submit. Check the results in that window. If the field or tab cannot be verified, report that without opening another tab. When a read-only agent-desktop connection is available, use its accessibility snapshot on the requested app for extra detail if read_window is insufficient. Confirm actionable controls in read_window before acting.`;
+const CURRENT_PAGE_RULE = `When the user requests a search in the current page or search box, use read_window with target 'front', then act_in_app with target 'current' to fill the observed in-page search field and submit. Check the results in that window. A browser's open tabs are listed as radio controls, and the one with value "1" is the current page: stay in it, and don't click another tab or open a new one unless the user asked for that. If the field or tab cannot be verified, report that without opening another tab. Only when it's unclear whether they mean the open page or a new one, ask that in one short question (Arabic: «أبحث في الصفحة المفتوحة أو أفتح لك تبويب جديد؟»). When a read-only agent-desktop connection is available, use its accessibility snapshot on the requested app for extra detail if read_window is insufficient. Confirm actionable controls in read_window before acting.`;
 const system = ({ live = false } = {}) => {
   const lite = config.lite && !live;
   const appRule = !lite && HANDS_OK ? `\n${CURRENT_PAGE_RULE}` : '';
@@ -1072,11 +1080,17 @@ let credsBaseUrl;
 
 // One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left.
 let queued = 0;
-function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null } = {}) {
-  if (interrupt && busy) interruptQuietly('new request');
+function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, endAt = Date.now() } = {}) {
+  const userText = news || intro || text.startsWith('(') ? '' : text;
+  const replace = interrupt || correction(userText) !== null;
+  const req = requests.accept(userText, replace);
+  if (!req) return running;
+  if (replace && busy) { quiet = true; logLine('stopped', { by: 'new request' }); controller?.abort(); }
+  if (userText) stage0.start(req, { text: correction(userText) || userText, source: byVoice ? 'voice' : 'text', endAt });
   queued++;
-  running = running.then(() => prompt(text, image, note, byVoice, news, listenAfter)).catch((e) => console.error('prompt', e))
-    .finally(() => { if (--queued === 0) maybeCompact(); });
+  running = running.then(() => requests.run(req, retrying => prompt(text, image, note, byVoice, news, listenAfter, req, retrying)))
+    .catch((e) => console.error('prompt', e))
+    .finally(() => { requests.finish(req); stage0.finish(req); if (--queued === 0) maybeCompact(); });
   return running;
 }
 // The welcome tour: job tickets for what it can do and a medal for their goal, spoken when replies are.
@@ -1165,7 +1179,7 @@ async function onListCard(part, m) {
   logLine('list_card', { part, op });
 }
 // Every way a request is cancelled is logged with what did it, so a reply that never came can be traced.
-function interruptQuietly(by) { if (busy) { quiet = true; logLine('stopped', { by }); controller?.abort(); } }
+function interruptQuietly(by) { requests.cancel(); if (busy) { quiet = true; logLine('stopped', { by }); controller?.abort(); } }
 
 // The live block is per-call state, not conversation: never save it.
 const withoutLive = (msgs) => msgs.map((m) => {
@@ -1444,7 +1458,7 @@ const liveSystem = () => { const l = livePrompt('', { live: true }); return `${s
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
+    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, router: stage0 });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -1457,26 +1471,27 @@ const liveCall = createLiveCall({
 });
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
-async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
+async function prompt(text, image, note, byVoice, news, listenAfter, req, retrying) {
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
   nextMessageLearn(turnWords);
   skillsUsed.clear();
   // Retrying after a usage limit: the unanswered message is dropped from the conversation, and the next model is told.
-  const retrying = retryInfo?.text === text ? retryInfo : null, retryCount = retrying?.count ?? 0;
-  if (retrying) { retryInfo = retrying; if (session?.messages?.at(-1)?.role === 'user') session.messages.pop(); agent = null; }
-  const handoff = routeForTurn(turnWords || '(system)');
-  if (retrying) retryInfo = null;
+  let retryNext = null;
+  const retryCount = retrying?.count ?? 0;
+  if (retrying) { if (session?.messages?.at(-1)?.role === 'user') session.messages.pop(); agent = null; }
+  const handoff = routeForTurn(turnWords || '(system)', retrying);
   const notReady = await readyAgent();
+  if (req.controller.signal.aborted) return;
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
-  if (notReady) return say(notReady, 'concerned');
+  if (notReady) { say(notReady, 'concerned'); return; }
   busy = true; quiet = false; autoTurn = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
   if (!intro && !text.startsWith('(')) activity.asked(text);
   menu();
-  controller = new AbortController();
+  controller = req.controller;
   agent.setSignal(controller.signal);
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && wantsAgent(text);
@@ -1518,7 +1533,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       if (beatText.length > 40 || /\n/.test(beatText)) releaseBeat(false); // too long to be a beat
     });
     const turn = startRequest();
-    logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
+    logLine('request', { turn, requestId: req.id, model: config.model, chars: text.length, image: !!image, session: session?.id });
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
     const learn = { ok: 0, bad: 0, saved: false }; // for the skill pass: tools that worked, ones that failed
     const soon = frontSoon; frontSoon = null;
@@ -1533,7 +1548,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const nudge = !agentish && !intro && !news && !handoff ? delegateNote(text, crewNow(), config.delegate) : '';
     const toAgent = agentish ? `${stamped}\n(They asked for an agent: call send_agent.)` : nudge ? `${stamped}\n${nudge}` : stamped;
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because })}` : toAgent;
-    const sent = brief ? `${asked}\n(${brief.note})` : asked;
+    const told = [brief?.note, req.note].filter(Boolean);
+    const sent = told.length ? `${asked}\n${told.map((n) => `(${n})`).join('\n')}` : asked;
     // An area snap rides along as an image in the same message.
     const content = image ? [{ type: 'text', text: `${sent}\n(Attached: the area of the screen I ${note ? 'marked' : 'selected'}.${note ? ` ${note}` : ''})` }, image] : sent;
     lastReply = ''; lastFailed = false; lastInput = null;
@@ -1559,7 +1575,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     };
     const ctl = controller;
     watch = stallWatch(STALL_MS, () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
+    controller.signal.throwIfAborted();
     for await (const e of agentEvents(agent.prompt(content))) {
+      if (controller.signal.aborted) { doneWriting(); controller.signal.throwIfAborted(); }
       watch.event(e);
       if (e.type === 'text_delta') {
         const t = echo.push(thoughts.push(e.text));
@@ -1602,6 +1620,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         noteTool(e.name);
         logLine('tool', toolLog({ turn, id: e.toolCallId, name: e.name, args: e.args }));
         toolNames.set(e.toolCallId, e.name);
+        stage0.tool(req, e.toolCallId, e.name, e.args);
         if (process.env.JARVIS_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(e.args ?? {}).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
@@ -1610,6 +1629,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         if (!e.isError && toolNames.get(e.toolCallId) === 'forget_fact') forgotMemory = true;
         activity.end(e.toolCallId, e.isError); panel();
+        stage0.toolEnd(req, e.toolCallId, !e.isError, e.result);
         logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
         if (process.env.JARVIS_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
@@ -1652,7 +1672,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
       logLine('limit', { provider: config.provider, model: config.model, kind: lim.kind, until: lim.until });
       if (retryCount < 2 && firstFree(chainOrder(), limits).pick) {
-        retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1 } };
+        retryNext = { from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1 };
       }
     }
     if (retryNext) ui({ kind: 'agent', e: { type: 'done' } });
@@ -1684,10 +1704,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!lastInput && session) lastInput = { session: session.id, tokens: approxTokens(session.messages) + Math.round(system().length / 3.6), measured: false };
     menu();
   }
-  if (retryNext) {
-    const r = retryNext; retryNext = null; retryInfo = r.info;
-    enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
-  }
+  return retryNext;
 }
 const STALL_MS = 120_000;
 const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
@@ -2434,7 +2451,7 @@ function onVoice(m) {
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
-    onSpoken(m.text.trim(), m.area);
+    onSpoken(m.text.trim(), m.area, Date.now() - (typeof m.ms === 'number' ? m.ms : 0));
   }
   else if (m.type === 'voice_state' && m.state === 'idle' && snap?.waitingVoice) snap.waitingVoice = false;
   else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
@@ -2529,7 +2546,7 @@ function switchVoiceMode(mode) {
 async function onMenu(id, via) {
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
-  else if (id === 'stop') { const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); ink.stop(cancelled); }
+  else if (id === 'stop') { requests.cancel(); const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); ink.stop(cancelled); }
   else if (id === 'new') {
     endIntro();
     freshSession('new'); menu();
@@ -2787,16 +2804,16 @@ async function onHighlight(area) {
   } finally { snapping = false; fs.unlink(file).catch(() => {}); }
 }
 // Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys.
-async function onSpoken(text, area) {
-  if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
+async function onSpoken(text, area, endAt) {
+  if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true, endAt });
   try {
     await fitImage(area.file);
     const image = await imageBlock(area.file, 'image/png');
     takeSnap(); // the drawing replaces an older ⌃⌥A snap
-    enqueue(text, { interrupt: true, image, note: describeMarks(area.strokes, area.rect), byVoice: true });
+    enqueue(text, { interrupt: true, image, note: describeMarks(area.strokes, area.rect), byVoice: true, endAt });
   } catch {
     fs.unlink(area.file).catch(() => {});
-    enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
+    enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true, endAt });
   }
 }
 // A pending snap goes with the next spoken question, if it comes within two minutes.

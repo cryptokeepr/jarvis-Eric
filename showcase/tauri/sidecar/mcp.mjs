@@ -245,10 +245,13 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         if (!(await confirm(`Connect ${name}? ${v.reason}`, ctx, true))) throw new Error(`${userName} said no, so ${name} wasn't added.`);
         for (const k of envKeys) if (!(k in secretEnv)) secretEnv[k] = await askKey(k, name, ctx);
         for (const k of headerKeys) if (!(k in secretHeaders)) { const key = await askKey(k === 'Authorization' ? 'key or token' : k, name, ctx); secretHeaders[k] = bearer && !/^bearer\s/i.test(key) ? `Bearer ${key}` : key; }
+        ctx?.signal?.throwIfAborted();
         const p = await mcp.probe({ name, command, args, url, env: secretEnv, headers: secretHeaders });
         if (!p.ok && !p.requiresAuth) throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved. Check the server's docs (the command, the address, which keys it needs) and try again, or tell ${userName} what went wrong.`);
+        ctx?.signal?.throwIfAborted();
         let r = await mcp.add({ name, command, args, url, secretEnv, secretHeaders });
         if (r?.requiresAuth) {
+          ctx?.signal?.throwIfAborted();
           r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
@@ -261,6 +264,7 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
       execute: async ({ name }, ctx) => {
         if (!mcp.has(name)) throw new Error(`There's no connection called ${name}.`);
         if (!(await confirm(`Remove the ${name} connection and its keys?`, ctx))) throw new Error(`${userName} said no; ${name} stays.`);
+        ctx?.signal?.throwIfAborted();
         await mcp.remove(name);
         return `Removed ${name}.`;
       },
@@ -290,6 +294,7 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         const v = checkCall({ server, name: tool, annotations: t.annotations, args: parsed });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        ctx?.signal?.throwIfAborted();
         return t.execute(parsed, ctx);
       },
     },

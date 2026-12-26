@@ -13,6 +13,7 @@
 //   jarvis-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
 //   jarvis-hands guide accessibility|screen [<Jarvis.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
 import AppKit
+import Darwin
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -21,6 +22,16 @@ import Security
 import UniformTypeIdentifiers
 import Vision
 
+// Only the sidecar opts in. A byte or a closed parent pipe stops the next
+// step without interrupting a mouse-down/up pair or bypassing giveBack().
+func cancellationPending(_ fd: Int32) -> Bool {
+    var input = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    return poll(&input, 1, 0) > 0
+}
+let watchParent = ProcessInfo.processInfo.environment["JARVIS_CANCEL_STDIN"] == "1"
+func checkCancellation() {
+    if watchParent && cancellationPending(STDIN_FILENO) { fail("Request cancelled") }
+}
 setvbuf(stdout, nil, _IOLBF, 0)
 func out(_ o: [String: Any]) -> Never {
     giveBack()
@@ -528,6 +539,15 @@ let TYPED_UNCONFIRMED = "typed text, but couldn't confirm the field took it (che
 
 /// Puts the cursor in a field, replaces its text and reads back what it shows. Never types unless the field
 /// really has focus, so text can't land in some other field or set off page shortcuts.
+/// The field kept its old text and the new one landed beside it ("BMW" filled twice read "BMWBMW"), so nothing was replaced.
+func keptOldText(before: String?, shows: String, text: String) -> Bool {
+    let b = fold(before ?? ""), s = fold(shows), t = fold(text)
+    return !b.isEmpty && !t.isEmpty && s != t && (s == b + t || s == t + b)
+}
+/// An address bar finished the text by itself ("youtube.com" became the last video watched); Return would go there.
+func completedPast(shows: String, text: String) -> Bool {
+    !text.isEmpty && shows.count > text.count && shows.lowercased().hasPrefix(text.lowercased())
+}
 func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool, shows: String) {
     // A field further down the page: scroll it into view first, or the click lands on whatever is at its old spot.
     if let f = frame(e), let wf = axWindowFrame(e), !wf.contains(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) {
@@ -584,10 +604,21 @@ func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool
         }
         return (true, segs.compactMap { str($0.0, kAXValueAttribute) }.joined(separator: "/"))
     } else {
-        _ = pressKey("cmd+a"); typeText(text)
+        _ = pressKey("cmd+a")
+        // An app in the background can ignore cmd+a, and the text was added to what the field held.
+        if inBackground, let held = str(e, kAXValueAttribute), !held.isEmpty {
+            var all = CFRange(location: 0, length: (held as NSString).length)
+            if let range = AXValueCreate(.cfRange, &all) { AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, range) }
+        }
+        typeText(text)
     }
     Thread.sleep(forTimeInterval: 0.12)
-    return (true, str(e, kAXValueAttribute) ?? "")
+    let shows = str(e, kAXValueAttribute) ?? ""
+    if completedPast(shows: shows, text: text), !inWebPage(e) {
+        _ = pressKey("forwarddelete"); Thread.sleep(forTimeInterval: 0.08)
+        return (true, str(e, kAXValueAttribute) ?? "")
+    }
+    return (true, shows)
 }
 
 /// A menu item or list option with this text anywhere in the app: open dropdown menus and pickers often
@@ -1530,6 +1561,10 @@ switch cmd {
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    let cancelPipe = Pipe()
+    check("idle request continues", !cancellationPending(cancelPipe.fileHandleForReading.fileDescriptor))
+    cancelPipe.fileHandleForWriting.write(Data([1]))
+    check("cancel reaches the next safe step", cancellationPending(cancelPipe.fileHandleForReading.fileDescriptor))
     let win = { (id: Int, title: String, w: Double, h: Double) in Win(id: id, pid: 1, app: "App", title: title, x: 0, y: 0, w: w, h: h) }
     check("a small untitled button over the main window is passed over", mainWindow([win(1, "", 183, 88), win(2, "CapCut", 1800, 1066)])?.id == 2)
     check("even when the main window is untitled", mainWindow([win(1, "", 183, 88), win(2, "", 1800, 1066)])?.id == 2)
@@ -1635,6 +1670,9 @@ case "--self-test":
     // Regression: the plan's window had closed, and click_text "Delete" still looked inside its old rectangle, so it
     // picked the dialog's sentence containing "delete" over the Delete button beside it.
     let moved = Win(id: 2, pid: 1, app: "App", title: "w2", x: 40, y: 60, w: 600, h: 400)
+    check("filled twice, the old text kept: not a fill", keptOldText(before: "BMW", shows: "BMWBMW", text: "BMW") && keptOldText(before: "مرسيدس", shows: "مرسيدسBMW", text: "BMW"))
+    check("the old text replaced, or a field that formats: a fill", !keptOldText(before: "BMW", shows: "Audi", text: "Audi") && !keptOldText(before: "BMW", shows: "BMW", text: "BMW") && !keptOldText(before: nil, shows: "(555) 010", text: "555010") && !keptOldText(before: "", shows: "BMW", text: "BMW"))
+    check("an address finished by the browser is noticed", completedPast(shows: "youtube.com/watch?v=1", text: "youtube.com") && !completedPast(shows: "youtube.com", text: "youtube.com") && !completedPast(shows: "BMW", text: ""))
     check("the plan's window still open: as it is now", currentWindow([pw(5, 1), moved], pinned: pw(2, 1)).map { [$0.id, Int($0.x), Int($0.y)] } == [2, 40, 60])
     check("the plan's window gone: that app's front window", currentWindow([pw(9, 7), pw(5, 1), pw(4, 1)], pinned: pw(2, 1))?.id == 5)
     check("the plan's window gone and none left: nothing", currentWindow([], pinned: pw(2, 1)) == nil)
@@ -1813,6 +1851,7 @@ case "find-text":
     out(["ok": true, "matches": Array(ordered)])
 
 case "act":
+    checkCancellation()
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to control other apps.") }
     guard args.count >= 2, let data = args[1].data(using: .utf8),
           let plan = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -1838,6 +1877,9 @@ case "act":
         Thread.sleep(forTimeInterval: 0.15)
     }
     var controls = walk(app, w)
+    // What the plan's ids mean: the list it was made from. Filling YouTube's search adds a Clear button, so counting
+    // again after the fill made the next step's id press Clear instead of Search. A click starts a new list.
+    var listed = controls
     var done: [String] = []
     progress(["ev": "start", "window": winInfo(w), "steps": steps.count])
     // What a step is about to touch (global points) and what it types. Password fields only send dots.
@@ -1853,8 +1895,13 @@ case "act":
         progress(d)
     }
     func el(_ s: [String: Any]) -> (AXUIElement, [String: Any])? {
-        guard let id = s["id"] as? Int, id >= 1, id <= controls.count else { return nil }
-        return controls[id - 1]
+        guard let id = s["id"] as? Int, id >= 1, id <= listed.count else { return nil }
+        let c = listed[id - 1]
+        if frame(c.0) != nil { return c }
+        // Redrawn since: the same control by its role and label, never whatever took its place in the list.
+        guard let label = c.1["label"] as? String, !label.isEmpty else { return nil }
+        let same = controls.filter { axRole($0.0) == axRole(c.0) && ($0.1["label"] as? String) == label }
+        return same.count == 1 ? same[0] : nil
     }
     // A wait right after a click or key ("click Sign in, wait 2, screenshot") is there for the page to react. It ends
     // as soon as the page has changed from how it was before that action and has held still; if nothing changes it
@@ -1867,6 +1914,7 @@ case "act":
     var sigBefore: String?
     var clickedSpot = false
     for (i, s) in steps.enumerated() {
+        checkCancellation()
         let what = s["do"] as? String ?? ""
         usedRealCursor = false
         userBusy = false
@@ -1883,7 +1931,7 @@ case "act":
         if what != "wait", let cur = currentWindow(windows(), pinned: w) {
             let moved = cur.id != w.id
             w = cur; bgWin = cur
-            if moved { switched = true; controls = walk(app, w) }
+            if moved { switched = true; controls = walk(app, w); listed = controls }
         }
         if earlyWaits.contains(i + 1) { sigBefore = pageSig() }
         // A click at a spot only vouches for the typing that follows it (keys like cmd+a and waits in between are fine);
@@ -1904,6 +1952,7 @@ case "act":
                 out(["ok": false, "error": "Blocked for safety: that spot is on \(name), and I never click in it.", "done": done])
             }
         }
+        checkCancellation()
         switch what {
         case "focus", "click", "set", "press_button":
             guard let (e, info) = el(s) else { out(["ok": false, "error": "Step \(i + 1): no control with id \(s["id"] ?? "?"). Call read_window again.", "done": done]) }
@@ -1931,7 +1980,7 @@ case "act":
                 done.append("clicked \(info["label"] ?? "control")")
             }
             Thread.sleep(forTimeInterval: 0.15)
-            if what == "click" || what == "press_button" { controls = walk(app, w) }
+            if what == "click" || what == "press_button" { controls = walk(app, w); listed = controls }
         case "click_text":
             // Click by the words on screen: no read_window needed first. Exact text wins over partial.
             // A whole label or heading, not words buried in a paragraph.
@@ -1988,7 +2037,7 @@ case "act":
             }
             done.append("clicked \"\(info["text"] ?? q)\"\(opened)")
             Thread.sleep(forTimeInterval: 0.15)
-            controls = walk(app, w)
+            controls = walk(app, w); listed = controls
         case "type":
             // Typing outside a text field fires page shortcuts (YouTube's k pauses, Cmd-less digits switch views).
             let focus = focusedEl(app), hidden = !isEditable(focus)
@@ -2022,7 +2071,12 @@ case "act":
             var s = s
             if s["id"] == nil, let n = Int((s["field"] as? String ?? "").trimmingCharacters(in: .whitespaces)) { s["id"] = n }
             let name = (s["field"] as? String) ?? ""
-            if el(s) == nil, fieldFor(app, w, controls, name, roles: FIELD_ROLES) == nil { Thread.sleep(forTimeInterval: 0.3); controls = walk(app, w) }
+            // A page still loading shows its fields last (YouTube's search box comes after its search button).
+            let lookUntil = Date().addingTimeInterval(controls.contains { inWebPage($0.0) } || controls.isEmpty ? 3 : 0.3)
+            while el(s) == nil, fieldFor(app, w, controls, name, roles: FIELD_ROLES) == nil, Date() < lookUntil {
+                checkCancellation()
+                Thread.sleep(forTimeInterval: 0.3); controls = walk(app, w)
+            }
             // Same field under every post ("Write a reply…"): the one that goes with the near text.
             var nearField: (AXUIElement, [String: Any])?
             if let near = s["near"] as? String, !near.isEmpty {
@@ -2033,14 +2087,18 @@ case "act":
                 let fields = walk(app, w, limit: 400).filter { c in FIELD_ROLES.contains(axRole(c.0)) && (q.isEmpty || [(c.1["label"] as? String) ?? "", str(c.0, "AXPlaceholderValue") ?? ""].map(fold).contains { $0.contains(q) }) }
                 nearField = nearestAfter(a, fields)
             }
-            guard let (e, info) = nearField ?? el(s) ?? fieldFor(app, w, controls, name, roles: FIELD_ROLES) else {
+            guard var (e, info) = nearField ?? el(s) ?? fieldFor(app, w, controls, name, roles: FIELD_ROLES) else {
                 out(["ok": false, "error": "Step \(i + 1): no text field called \"\(qt(name))\" here. Check its label with read_window.", "done": done])
             }
             let label = (info["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
+            guard FIELD_ROLES.contains(axRole(e)) || isEditable(e) else {
+                out(["ok": false, "error": "Step \(i + 1): \"\(qt(label))\" isn't a text field, so nothing was typed. Give the field's own label or id from read_window.", "done": done])
+            }
             emitStep(i, "fill", e, label: label, text: text)
+            let held = str(e, kAXValueAttribute)
             let isDate = ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(axRole(e))
             func took(_ r: (ok: Bool, shows: String)) -> Bool {
-                guard r.ok else { return false }
+                guard r.ok, !keptOldText(before: held, shows: r.shows, text: text) else { return false }
                 let sh = r.shows.trimmingCharacters(in: .whitespacesAndNewlines)
                 if axRole(e) == "AXSecureTextField" || str(e, kAXSubroleAttribute) == "AXSecureTextField" { return sh.isEmpty || sh.count == text.count }
                 if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole(e)) { return (sh.isEmpty && text.isEmpty) || fold(sh).contains(fold(text).prefix(40)) }
@@ -2050,6 +2108,19 @@ case "act":
             var r = inBackground && isDate ? withRealCursor { typeInto(app, e, text) } ?? busy : typeInto(app, e, text)
             if inBackground, !userBusy, !took(r) { r = withRealCursor { typeInto(app, e, text) } ?? busy }
             if userBusy || wrongFront != nil { break }
+            // The page drew the field again while it was being reached (a field that's gone has no role): find it once
+            // more by its label. A page still loading takes a moment to show it.
+            if !r.ok || axRole(e).isEmpty, nearField == nil {
+                let again = Date().addingTimeInterval(3)
+                repeat {
+                    checkCancellation()
+                    Thread.sleep(forTimeInterval: 0.4); controls = walk(app, w)
+                    let same = controls.filter { FIELD_ROLES.contains(axRole($0.0)) && ($0.1["label"] as? String) == label }
+                    if same.count == 1 { (e, info) = same[0]; r = typeInto(app, e, text) }
+                } while (!r.ok || axRole(e).isEmpty) && Date() < again
+                if userBusy || wrongFront != nil { break }
+            }
+            if axRole(e).isEmpty { out(["ok": false, "error": "Step \(i + 1): the page redrew \"\(qt(label))\" while I typed, so the text may not be there. Read the window again, then fill it.", "done": done]) }
             if !r.ok { out(["ok": false, "error": "Step \(i + 1): couldn't put the cursor in \"\(qt(label))\", so nothing was typed.", "done": done]) }
             let shows = r.shows.trimmingCharacters(in: .whitespacesAndNewlines)
             // Password fields show dots: the right number of them is a match. (They're secure fields, so the check
@@ -2059,6 +2130,9 @@ case "act":
                 out(["ok": false, "error": "Step \(i + 1): the password field shows \(shows.count) characters, not \(text.count). Fill it again.", "done": done])
             }
             let plain = !secure && ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole(e))
+            if plain, keptOldText(before: held, shows: shows, text: text) {
+                out(["ok": false, "error": "Step \(i + 1): \"\(qt(label))\" kept its old text and now shows \"\(qt(shows.prefix(80)))\", so I stopped before the next step.", "done": done])
+            }
             if plain, !shows.isEmpty || !text.isEmpty, !fold(shows).contains(fold(text).prefix(40)) {
                 var settable: DarwinBoolean = true
                 AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
@@ -2140,6 +2214,7 @@ case "act":
                 }
                 if BG, usedRealCursor, !fgActive, withRealCursor({ true }) == nil { usedRealCursor = false }
                 while Date() < deadline, same < 2 {
+                    checkCancellation()
                     for _ in 0..<4 {
                         moveTo(p)
                         if let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: sign * 1500, wheel2: 0, wheel3: 0) { e.flags = []; sendScroll(e) }
@@ -2203,13 +2278,18 @@ case "act":
                 let end = Date().addingTimeInterval(secs)
                 var last = "", same = 0
                 while Date() < end {
+                    checkCancellation()
                     let now = pageSig()
                     if now != before { same = now == last ? same + 1 : 0; if same >= 2 { break } }
                     last = now
                     Thread.sleep(forTimeInterval: 0.15)
                 }
             } else {
-                Thread.sleep(forTimeInterval: secs)
+                let end = Date().addingTimeInterval(secs)
+                while end.timeIntervalSinceNow > 0 {
+                    checkCancellation()
+                    Thread.sleep(forTimeInterval: min(0.1, max(0, end.timeIntervalSinceNow)))
+                }
             }
             done.append("waited")
         default:

@@ -1,3 +1,4 @@
+import { classicContext, executeStep } from './requests.mjs';
 // Every tool call's outcome, and a stop for loops: Classic, Live and the operator agent run the same tools, so their
 // execute is wrapped here once. Each call logs a 'tool_outcome' line (ok or not, whether its result differs from that
 // tool's last one, how many identical calls in a row saw nothing change, a short reason): counts only, never what the
@@ -75,7 +76,9 @@ const SCREEN_TOOLS = new Set(['act_in_app', 'read_window', 'take_screenshot', 'l
 /** A failure's words, safe for the log, at most 200 characters. Out: everything from a message's first quote to its
  *  last (quoted text can hold quotes of its own, 5' 11" tall), and all after a quote left open; the user's name before
  *  "said no"; a window target, password lengths and key names; web addresses, domains, emails and paths. */
-export const errorText = (msg) => String(msg)
+/** Comes before a window's contents in an error that carries them; nothing from here on is logged. */
+export const WINDOW_NOW = ' Here it is now, so use these ids:\n';
+export const errorText = (msg) => String(msg).split(WINDOW_NOW)[0]
   .replace(/[“”]/g, '"')
   .replace(/"[\s\S]*"|"[^"]*$/, '"…"')
   .replace(/'[^'\s][^']*?'(?=[\s.,:;)]|$)/g, "'…'")
@@ -124,16 +127,23 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
       }
       if (goals && stuck && goal === AT) fails.pixels++;
       let raw, err = null;
-      try { raw = await run.call(this, args, ctx); } catch (e) { err = e; }
+      try {
+        const owner = classicContext.getStore();
+        const execute = input => {
+          ctx?.signal?.throwIfAborted();
+          return run.call(this, input, ctx);
+        };
+        raw = await (owner ? executeStep(owner, t.name, args, execute) : execute(args));
+      } catch (e) { err = e; }
       if (ctx?.signal?.aborted) log('tool_outcome', { id, name: t.name, ok: false, reason: 'aborted', ms: Date.now() - t0 });
       else {
         const blind = !err && saysNothing(t.name, raw);
-        const sig = err ? `error:${digest(err?.message ?? err)}` : digest(signalOf(raw));
+        const msg = String(err?.message ?? err).split(WINDOW_NOW)[0]; // the same failure, whatever the window shows
+        const sig = err ? `error:${digest(msg)}` : digest(signalOf(raw));
         const prev = blind ? null : lastSig.get(t.name);
         const same = !blind && last?.key === key && last.sig === sig ? last.same + 1 : 1;
         last = { key, sig, same, req };
         if (!err && !blind) lastSig.set(t.name, sig);
-        const msg = String(err?.message ?? err);
         log('tool_outcome', { id, name: t.name, ok: !err, changed: err || prev == null ? null : sig !== prev, same, ms: Date.now() - t0, ...(err ? { reason: reasonOf(msg), ...(SCREEN_TOOLS.has(t.name) ? { error: errorText(msg) } : {}) } : {}) });
       }
       // A goal that worked starts over (every page of a wizard ends in "Next": one goal, many pages). A check that

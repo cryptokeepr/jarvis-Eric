@@ -22,7 +22,7 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   console.error('not progress');
 }
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
-if (a[0] === 'ui') o = { ok: true, window: win, controls: win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : [], texts: [], note: 'Nothing to list.' };
+if (a[0] === 'ui') o = { ok: true, window: win, controls: win.controls ?? (win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : []), texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
 console.log(JSON.stringify(o));
@@ -63,6 +63,48 @@ assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length =
   await assert.rejects(tool('act_in_app').execute({ target: 'current', steps }, ctx), /window or tab changed/);
   assert.ok(!calls().some((c) => c[0] === 'act'));
   fs.rmSync(frontFile);
+}
+
+// Regressions from the YouTube calls of 2026-12-26: the current page after a call that acted on it, ids that moved.
+{
+  const frontFile = path.join(dir, 'front.json');
+  const base = { id: 7, app: 'Google Chrome', title: '', url: 'https://www.youtube.com/', bounds: [0, 0, 800, 600] };
+  const box = (id) => ({ id, role: 'combo box', label: 'Search', bounds: [10, 10, 100, 20] }), pause = (id) => ({ id, role: 'button', label: 'Pause (k)', bounds: [10, 400, 20, 20] });
+  const show = (controls, more = {}) => fs.writeFileSync(frontFile, JSON.stringify({ ...base, ...more, controls }));
+  const act = (steps, target = 'current') => { fs.writeFileSync(log, ''); return tool('act_in_app').execute({ target, steps }, ctx); };
+  const sent = () => JSON.parse(calls().find((c) => c[0] === 'act')[1]).steps;
+  show([box(1), pause(2)]);
+  await tool('read_window').execute({ target: 'Google Chrome' });
+  await act([{ do: 'fill', id: 1, text: 'BMW' }]); // read by its name, but it's the front window: that's the current page
+  const list = await act([{ do: 'fill', id: 1, text: 'BMW' }]).catch((e) => e.message);
+  assert.match(list, /fill/, 'a second call on the current page needs no new read');
+  // The list moved by one: "1" as a field name and 1 as an id both follow the search box, never the button now there.
+  show([pause(1), box(2)]);
+  await act([{ do: 'fill', field: '1', text: 'BMW' }]);
+  assert.equal(sent()[0].id, 2, 'an id sent as a field name is checked like an id');
+  // The id is gone but the step names the field.
+  show([pause(1), { ...box(2), label: 'Search YouTube' }]);
+  for (const id of [1, 2]) { // 1: the box that's gone; 2: a button
+    await act([{ do: 'fill', id, field: 'Search YouTube', text: 'BMW' }]);
+    assert.deepEqual(sent(), [{ do: 'fill', field: 'Search YouTube', text: 'BMW' }]);
+  }
+  // After a click the helper lists the page again: an id from before the click goes by the field's name.
+  await act([{ do: 'click', id: 2 }, { do: 'fill', id: 1, text: 'BMW' }]);
+  assert.deepEqual(sent()[1], { do: 'fill', field: 'Search', text: 'BMW' });
+  // Another tab: nothing runs, and the error carries the page as it is now.
+  show([box(1)], { url: 'https://www.youtube.com/watch?v=other' });
+  await assert.rejects(act([{ do: 'fill', field: 'Search', text: 'BMW' }]), /window or tab changed[\s\S]*1 combo box "Search"/);
+  assert.ok(!calls().some((c) => c[0] === 'act'));
+  await act([{ do: 'fill', id: 1, text: 'BMW' }]);
+  assert.equal(sent()[0].id, 1, 'and the next call can act on it');
+  await assert.rejects(act([{ do: 'click', id: 9 }]), /id is out of date[\s\S]*1 combo box "Search"/, 'so does an id that is gone');
+  const { errorText } = await import('../loopguard.mjs');
+  assert.doesNotMatch(errorText((await act([{ do: 'click', id: 9 }]).catch((e) => e)).message), /Chrome|combo/, 'and the log gets none of it');
+  // Chrome's profile picker: which one is the user's choice.
+  show(['الشخص 1', 'الشخص 3'].map((n, i) => ({ id: i + 1, role: 'button', label: `Open ${n} profile` })), { url: undefined });
+  assert.match(await tool('read_window').execute({ target: 'front' }), /profile picker \(الشخص 1, الشخص 3\)[^\n]*ask which one/);
+  fs.rmSync(frontFile);
+  await tool('read_window').execute({ target: 'front' });
 }
 
 // Screenshots ask the helper to shrink to 1568 px and use the size it reports.

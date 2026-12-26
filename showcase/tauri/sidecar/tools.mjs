@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
+import { WINDOW_NOW } from './loopguard.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
@@ -28,8 +29,17 @@ export const resolveAt = (p, dir) => { const s = String(p ?? ''); return /^~(?=$
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + `\n…(${s.length - n} more characters)` : s);
 // windowsHide: no console window flashing up for each command or screenshot on Windows.
 // onLine: called with each line of stderr as it arrives (the hands helper's live progress).
-export const run = (cmd, args, { onLine, ...opts } = {}) => new Promise((res) => {
+export const run = (cmd, args, { onLine, stopAtBoundary, ...opts } = {}) => new Promise((res) => {
+  stopAtBoundary?.throwIfAborted();
   const child = execFile(cmd, args, { maxBuffer: 8 << 20, timeout: 60_000, windowsHide: true, ...opts }, (err, stdout, stderr) => res({ err, stdout: String(stdout), stderr: String(stderr) }));
+  if (stopAtBoundary) {
+    // The Mac helper polls stdin between steps. Never kill it mid-drag/key.
+    const cancel = () => child.stdin?.end('stop');
+    child.stdin?.on('error', () => {}); // exit can race the final write
+    if (stopAtBoundary.aborted) cancel();
+    else stopAtBoundary.addEventListener('abort', cancel, { once: true });
+    child.once('close', () => stopAtBoundary.removeEventListener('abort', cancel));
+  }
   if (!onLine || !child.stderr) return;
   let buf = '';
   child.stderr.on('data', (d) => {
@@ -43,7 +53,7 @@ export const run = (cmd, args, { onLine, ...opts } = {}) => new Promise((res) =>
 // Start-Process only finds programs on PATH or in App Paths; Store apps and per-user installs (Spotify, Roblox, #81)
 // are found by their Start menu name and started through shell:AppsFolder.
 const WIN_OPEN = "try { if ($env:JARVIS_OPEN_APP) { Start-Process -FilePath $env:JARVIS_OPEN_APP -ArgumentList ('\"' + $env:JARVIS_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:JARVIS_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:JARVIS_OPEN; $a = $null; if (-not $env:JARVIS_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
-export const winOpen = (target, app = '') => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], { env: { ...process.env, JARVIS_OPEN: target, JARVIS_OPEN_APP: app } });
+export const winOpen = (target, app = '', signal) => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], { signal, env: { ...process.env, JARVIS_OPEN: target, JARVIS_OPEN_APP: app } });
 // run_command's shell. Windows: cmd /d /s /c "…" passed as is (what Node's shell: true does); handed over as a plain
 // argument, Node escaped its quotes as \" which cmd doesn't read, so any command with quotes in it broke.
 export const shellFor = (command, platform = process.platform, env = process.env) => (platform === 'win32'
@@ -114,11 +124,11 @@ async function desktopApps() {
 
 /** Runs a launcher (gio, gtk-launch, xdg-open) and resolves when it exits, like run(). Not when its output closes:
  *  the app it starts inherits that output and keeps it open for as long as it runs. */
-export const launch = (cmd, args, timeout = 30_000) => new Promise((res) => {
+export const launch = (cmd, args, timeout = 30_000, signal) => new Promise((res) => {
   let p, stderr = '', done = false;
   const finish = (r) => { if (done) return; done = true; clearTimeout(t); p?.stderr?.destroy(); res({ stdout: '', stderr, ...r }); };
   const t = setTimeout(() => { p?.kill(); finish({ err: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }); }, timeout);
-  try { p = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { return finish({ err: e }); }
+  try { signal?.throwIfAborted(); p = spawn(cmd, args, { signal, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { return finish({ err: e }); }
   p.stderr.on('data', (d) => { stderr += d; });
   p.on('error', (e) => finish({ err: e }));
   p.on('exit', (code, signal) => finish({ err: code === 0 ? null : Object.assign(new Error(`exit ${code ?? signal}`), { code: code ?? signal }) }));
@@ -126,11 +136,11 @@ export const launch = (cmd, args, timeout = 30_000) => new Promise((res) => {
 
 /** Opens an app by name on Linux (gio launch, else gtk-launch). Errors say "Unable to find application" when
  *  there's no such app, as macOS's open does, so the caller words it the same way. */
-async function openLinuxApp(name) {
+async function openLinuxApp(name, signal) {
   const app = findDesktopApp(await desktopApps(), name);
   if (!app) return { err: new Error('not found'), stdout: '', stderr: `Unable to find application named "${name}"` };
-  let r = await launch('gio', ['launch', app.file]);
-  if (r.err?.code === 'ENOENT') r = await launch('gtk-launch', [app.id]);
+  let r = await launch('gio', ['launch', app.file], undefined, signal);
+  if (r.err?.code === 'ENOENT') r = await launch('gtk-launch', [app.id], undefined, signal);
   if (r.err?.code === 'ENOENT') return { err: r.err, stdout: '', stderr: `Found ${app.entry.Name}, but this computer has neither gio nor gtk-launch to start it.` };
   return { ...r, app };
 }
@@ -143,15 +153,17 @@ const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath,
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
-async function launchApp(name, hands) {
+async function launchApp(name, hands, signal) {
+  signal?.throwIfAborted();
   const n = String(name).trim();
   if (!['darwin', 'win32'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
-  const r = process.platform === 'win32' ? await winOpen(n) : await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n]);
+  const r = process.platform === 'win32' ? await winOpen(n, '', signal) : await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n], { signal });
   if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`);
   if (r.err) return false;
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 200));
+    signal?.throwIfAborted();
     if (await hands('locate', `app:${n}`).then((r) => r?.ok !== false && r?.window, () => false)) { await new Promise((r) => setTimeout(r, 300)); return true; }
   }
   return false;
@@ -166,6 +178,16 @@ function controlList(controls, texts = []) {
     + (off.length ? `\nFurther down (draw or click_text with their text scrolls to them): ${off.map((c) => `${c.id} "${c.label || c.role}"`).join(', ')}` : '')
     + (words.length ? `\nText on screen: ${words.join(' | ')}` : '');
 }
+// Chrome's profile picker is up: whose profile to open is the user's choice, not the model's.
+const PROFILE = /^Open (.+) profile$/i;
+export function profileNote(app, controls) {
+  const names = BROWSERS.test(app ?? '') ? controls.map((c) => PROFILE.exec((c.label ?? '').trim())?.[1]).filter(Boolean) : [];
+  return names.length < 2 ? '' : `\nThis is the browser's profile picker (${names.join(', ')}). Unless the user named one of these profiles, don't open any: ask which one they want and stop until they answer.`;
+}
+const FIELDS = /^(text field|text area|combo box|search field)$/;
+// Models send an id as the field's name ("26"): as an id it gets the same out-of-date check as any other.
+const asId = (s, controls = []) => (s.id == null && /^\s*\d+\s*$/.test(s.field ?? '') && !controls.some((c) => (c.label ?? '').trim() === s.field.trim())
+  ? { ...s, id: +s.field, field: undefined } : s);
 // A safety verdict: blocked throws with the reason, otherwise returns the checked absolute path.
 const allowed = (v) => { if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`); return v.path; };
 // Shrinks an image to at most 1568 px on its long side (Claude's own cap), never enlarging small ones. Returns [w, h].
@@ -247,6 +269,7 @@ export function oneYesNoAtATime(ask) {
     const prev = last;
     const mine = new Promise((resolve) => {
       const gone = () => resolve(null);
+      if (signal?.aborted) return gone();
       signal?.addEventListener('abort', gone, { once: true });
       prev.then(() => { signal?.removeEventListener('abort', gone); if (!signal?.aborted) resolve(ask(opts, signal)); });
     });
@@ -284,19 +307,31 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return toScreen(lastShot, x, y);
   }
-  // The control that read_window listed at this id, wherever it is now.
+  // The control that read_window listed at this id, wherever it is now; null when it's gone.
   async function liveControls(spec) {
     // Only the controls: the page's text isn't needed to re-find ids.
     const fresh = await hands('ui', spec, 'controls');
     const problem = readProblem(lastRead, fresh.window.id, turn);
     if (problem) throw beforeRunning(problem);
-    return (id) => {
-      const c = rematch(lastRead.controls[id - 1], fresh.controls, id);
-      if (!c) throw new Error(STALE_ID);
-      return c;
-    };
+    return (id) => rematch(lastRead.controls[id - 1], fresh.controls, id);
   }
-  async function hands(...args) {
+  // What the window shows now, kept to check later ids and "the current page" against. A window that's in front is the
+  // current one, whether it was asked for as front or by its app's name.
+  async function remember(res, t) {
+    lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn, target: t };
+    if (!BROWSERS.test(res.window.app ?? '')) return;
+    const read = lastRead;
+    const [front, page] = await Promise.all([hands('locate', 'front').catch(() => null), frontNow()]);
+    if (front?.window?.id === read.win) Object.assign(read, { target: 'front', page });
+  }
+  // The current page can't be acted on until it's been read: the error carries that reading, so the next call can act.
+  async function readFirst(msg, ctx) {
+    const now = await readWindow('front', ctx).catch(() => '');
+    return beforeRunning(now ? `${msg}${WINDOW_NOW}${now}` : msg);
+  }
+  const hands = (...args) => invokeHands(args);
+  async function invokeHands(args, signal) {
+    signal?.throwIfAborted();
     if (!HANDS) throw new Error('This needs the Jarvis app.');
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
     // its bubble sits on the spot being clicked.
@@ -311,7 +346,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds } });
     } : undefined;
     let r;
-    try { r = await runHands(args, { timeout: 120_000, onLine }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
+    const cooperative = acting && signal && process.platform === 'darwin' && !HANDS.endsWith('.mjs');
+    const cancellation = cooperative ? { stopAtBoundary: signal, env: { ...process.env, JARVIS_CANCEL_STDIN: '1' } } : { signal };
+    try { r = await runHands(args, { timeout: 120_000, onLine, ...cancellation }); signal?.throwIfAborted(); } finally { if (acting) ui({ kind: 'hands', on: false }); }
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
     if (res.ok === false && !res.cancelled) {
@@ -325,19 +362,21 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return res;
   }
-  async function readWindow(target = 'front') {
+  async function readWindow(target = 'front', ctx) {
+    ctx?.signal?.throwIfAborted();
     const t = String(target || 'front');
-    const page = t === 'front' ? await frontNow() : null;
     const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
-      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands))) throw err;
+      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands, ctx?.signal))) throw err;
+      ctx?.signal?.throwIfAborted();
       return read();
     });
-    lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn, page, target: t };
+    ctx?.signal?.throwIfAborted();
+    await remember(res, t);
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
     if (!res.controls.length) return `${head}\n${res.note}`;
-    return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
+    return `${head}${profileNote(res.window.app, res.controls)}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
@@ -521,7 +560,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // send or sign out ask first, as the helper does for click_text. An error after that is marked partial: steps
   // before the click have run, so the plan isn't to be run again whole.
   async function runAct(plan, ctx) {
-    try { return await hands('act', JSON.stringify(plan)); } catch (err) {
+    const act = p => invokeHands(['act', JSON.stringify(p)], ctx?.signal);
+    try { return await act(plan); } catch (err) {
+      ctx?.signal?.throwIfAborted();
       const i = +(/^Step (\d+): no visible text "/.exec(String(err?.message ?? err))?.[1] ?? 0) - 1;
       const s = plan.steps[i];
       if (s?.do !== 'click_text' || s.near || !String(s.text ?? '').trim()) throw err;
@@ -540,7 +581,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       }
       const before = err.done ?? plan.steps.slice(0, i).map((x) => x.do);
       let res;
-      try { res = await hands('act', JSON.stringify({ ...plan, steps: [{ do: 'click_at', x: b[0] + b[2] / 2, y: b[1] + b[3] / 2, global: true, real: true }, ...plan.steps.slice(i + 1)] })); }
+      try { res = await act({ ...plan, steps: [{ do: 'click_at', x: b[0] + b[2] / 2, y: b[1] + b[3] / 2, global: true, real: true }, ...plan.steps.slice(i + 1)] }); }
       catch (e) { throw Object.assign(e, { partial: true }); }
       return { ...res, done: [...before, `clicked "${q}" (read off the screen)`, ...(res.done ?? []).slice(1)] };
     }
@@ -594,6 +635,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         if (!HANDS) throw new Error('read_window ids need the Jarvis app; give x, y from a screenshot instead.');
         live ??= await liveControls(spec);
         const c = live(n);
+        if (!c) throw new Error(STALE_ID);
         if (c.offscreen) throw new Error(`"${c.label || c.role}" is further down the page. Use its text instead; that scrolls to it.`);
         return c;
       },
@@ -642,7 +684,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     };
   }
   // Fills in what cards fetch (photos, favicons) and does the actions, all checked by safety.mjs first.
-  async function prepare(beats, t, notes) {
+  async function prepare(beats, t, notes, ctx) {
     const marks = beats.flatMap((b) => b.marks);
     // Safety first, before any fetching or acting.
     for (const m of marks) {
@@ -661,8 +703,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       }
     }));
     for (const b of beats) for (const m of b.marks) {
+      ctx?.signal?.throwIfAborted();
       if (m.kind === 'copy') { if (!(await toClipboard(m.text))) notes.push("Couldn't copy to the clipboard."); }
-      else if (m.kind === 'open') { await tools.find((x) => x.name === 'open').execute({ target: m.url }); }
+      else if (m.kind === 'open') { await tools.find((x) => x.name === 'open').execute({ target: m.url }, ctx); }
       else if (m.kind === 'handoff') onHandoff(m.task || m.text || m.label || 'a task');
       else if (m.kind === 'type') {
         if (!HANDS) throw new Error('Typing into apps needs the Jarvis app.');
@@ -670,7 +713,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         const steps = src.text != null ? [{ do: 'fill', field: src.text, text: m.text }]
           : src.id != null ? [{ do: 'click', id: m.at.live }, { do: 'type', text: m.text }]
             : [{ do: 'click_at', x: m.at.rect[0] + m.at.rect[2] / 2, y: m.at.rect[1] + m.at.rect[3] / 2, global: true }, { do: 'type', text: m.text }];
-        await runAct({ steps, ...app });
+        await runAct({ steps, ...app }, ctx);
         if (lastShot) lastShot.used = true;
       }
     }
@@ -720,7 +763,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           seg = await resolveTargets(beats.slice(sg.from, sg.to), look);
           // Typing needs the original place (its words or id) to act on; resolveTargets keeps it.
           seg.forEach((b, j) => b.marks.forEach((m, n) => { if (m.at) m.at.src = beats[sg.from + j].marks[m.from ?? n]?.at; }));
-          await prepare(seg, t, notes);
+          await prepare(seg, t, notes, ctx);
         } catch (e) {
           if (!k) throw e;
           notes.push(`Stopped before beat ${sg.from + 1}: ${e.message}`);
@@ -840,7 +883,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         name: 'read_window',
         description: "List the buttons, links, fields, checkboxes and other controls in an app's front window (id, role, label, value), plus the text on screen and the text scrolled out of view above and below it, so you can read a whole page without scrolling or a screenshot. Needed before act_in_app steps that use ids. To mark or click something by its visible words you don't need this: use draw or click_text with text. target: 'front', an app name, or 'browser'.",
         parameters: z.object({ target: z.string().optional() }),
-        execute: async ({ target = 'front' }) => readWindow(target),
+        execute: async ({ target = 'front' }, ctx) => readWindow(target, ctx),
       },
       {
         name: 'act_in_app',
@@ -859,22 +902,22 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         executionMode: 'sequential',
         execute: async ({ target = 'front', steps: given }, ctx) => {
           const asked = String(target || 'front');
-          const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do));
+          const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do)).map((s) => asId(s, lastRead?.controls));
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
-          if (!steps.length) return readWindow(asked === 'current' ? 'front' : asked);
+          if (!steps.length) return readWindow(asked === 'current' ? 'front' : asked, ctx);
           if (!allowActions()) throw new Error(actionsOff);
           if (steps.some((s) => CHANGING.has(s.do))) agentChangesScreen();
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
           const url = typedAddress(asked, steps);
           if (url) {
-            const r = await tools.find((x) => x.name === 'open').execute({ target: url, app: /^(front|browser)$/i.test(asked) ? undefined : asked });
+            const r = await tools.find((x) => x.name === 'open').execute({ target: url, app: /^(front|browser)$/i.test(asked) ? undefined : asked }, ctx);
             return `${r} (went straight to the address instead of typing it)`;
           }
           const pinned = asked === 'current';
           const observed = lastRead;
           if (pinned && (observed?.turn !== turn || observed.target !== 'front')) {
-            throw new Error('Call read_window with target front before acting on the current page.');
+            throw await readFirst('Call read_window with target front before acting on the current page.', ctx);
           }
           // Stay on the exact window read for this request: an app can have several, and keystrokes must land in this one.
           const sameApp = lastRead?.turn === turn && (asked === 'front' || (lastRead.app ?? '').toLowerCase().includes(asked.toLowerCase()) || (asked.toLowerCase() === 'browser'));
@@ -887,7 +930,19 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           const mapped = [];
           for (const [i, s] of steps.entries()) {
             if (s.do === 'click_at' && s.x != null && s.y != null) { const [x, y] = await shotPoint(s.x, s.y); mapped.push({ ...s, x, y, global: true }); }
-            else if (live && i < upTo && s.id != null) { const c = live(s.id); mapped.push({ ...s, id: c.id, label: c.label }); }
+            else if (live && i < upTo && s.id != null) {
+              // The id is gone, or is a button where text should go, but the step names its field too: go by the name.
+              const c = live(s.id);
+              if (!c && !s.field) throw new Error(pinned ? (await readFirst(STALE_ID, ctx)).message : STALE_ID);
+              if (c && !(s.do === 'fill' && s.field && c.role === 'button')) mapped.push({ ...s, id: c.id, label: c.label });
+              else { const { id, ...byName } = s; mapped.push(byName); }
+            }
+            else if (i >= upTo && s.id != null && s.do === 'fill' && lastRead?.turn === turn) {
+              // After a click the list is new, so an id from before it could be anything: use that field's name when only one has it.
+              const c = lastRead.controls[s.id - 1], label = (c?.label ?? '').trim();
+              const only = label && FIELDS.test(c.role) && lastRead.controls.filter((x) => FIELDS.test(x.role) && (x.label ?? '').trim() === label).length === 1;
+              if (only) { const { id, ...byName } = s; mapped.push({ ...byName, field: label }); } else mapped.push(s);
+            }
             else mapped.push(s);
           }
           // Delete, pay, send, sign out: ask first, whatever the request was. The helper refuses these clicks without it.
@@ -917,7 +972,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           if (pinned) {
             const [front, page] = await Promise.all([hands('locate', 'front'), frontNow()]);
             if (front.window?.id !== observed.win || (observed.page?.url && page?.url !== observed.page.url)) {
-              throw new Error('The current window or tab changed. Read it again before acting.');
+              throw await readFirst('The current window or tab changed. Read it again before acting.', ctx);
             }
           }
           const act = () => runAct(plan, ctx);
@@ -927,7 +982,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             catch (err) {
               if (err?.partial || pinned) throw err; // steps of it already ran: running it again would repeat them
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
-              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands)) { res = await act(); return finish(res); }
+              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, ctx?.signal)) { res = await act(); return finish(res); }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
               if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
               delete plan.window;
@@ -938,14 +993,14 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             if (lastShot && mapped.some((s) => s.do !== 'wait')) lastShot.used = true;
           }
           return finish(res);
-          function finish(res) {
+          async function finish(res) {
             // Typing the helper couldn't read back (a field with no value to check, hands/main.swift TYPED_UNCONFIRMED):
             // it may not have landed, so the model looks before saying anything was sent.
             const note = (res.done ?? []).some((d) => /couldn't confirm the field took it/.test(d))
               ? '\nNot confirmed: the typed text couldn\'t be read back, so it may not be there. take_screenshot and check the text is in the field (or posted, with the box cleared) before telling the user it was done, sent or replied; if it isn\'t, say so.' : '';
             if (!res.controls) return `In ${res.window.app}: ${res.done.join(', ')}.${note}`;
-            lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn };
-            return `In ${res.window.app}: ${res.done.join(', ')}.${note}\nNow showing: ${res.window.title || res.window.app}\n${controlList(res.controls, res.texts)}`;
+            await remember(res, pinned ? 'front' : asked);
+            return `In ${res.window.app}: ${res.done.join(', ')}.${note}${profileNote(res.window.app, res.controls)}\nNow showing: ${res.window.title || res.window.app}\n${controlList(res.controls, res.texts)}`;
           }
         },
       },
@@ -1017,7 +1072,9 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const v = checkWrite(p, HOME, { exists, own, readOnly: readOnly() });
         const f = allowed(v);
         if (v.level === ASK && !(await confirm(v.reason, ctx))) throw new Error(`${userName} said no, so I didn't write ${p}.`);
+        ctx?.signal?.throwIfAborted();
         await fs.mkdir(path.dirname(f), { recursive: true });
+        ctx?.signal?.throwIfAborted();
         await fs.writeFile(f, content);
         return `Wrote ${content.length} characters to ${f}.`;
       },
@@ -1033,8 +1090,9 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
+        ctx?.signal?.throwIfAborted();
         const [sh, shArgs, shOpts] = shellFor(command);
-        const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...process.env, ...GIT_SAFE } });
+        const r = await run(sh, shArgs, { ...shOpts, cwd, signal: ctx?.signal, env: { ...process.env, ...GIT_SAFE } });
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;
@@ -1049,12 +1107,16 @@ A drawing stays until the user clears it or the window changes; your next drawin
     {
       name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
-      execute: async ({ target, app }) => {
+      executionMode: 'sequential',
+      execute: async ({ target, app }, ctx) => {
+        const signal = ctx?.signal;
+        signal?.throwIfAborted();
         let t = String(target).trim();
         // A bare web address ("example.com", "www.bbc.co.uk/news") is a link, not an app name: it used to fail as
         // "Unable to find application named example.com" and cost a retry. App bundles ("Notes.app") stay apps.
         if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t)) t = `https://${t}`;
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);
+        signal?.throwIfAborted();
         allowed(checkOpen(t, HOME, { executable: isFile }));
         agentChangesScreen();
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
@@ -1062,11 +1124,12 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t), isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
-        if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
-        else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
+        if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t], { signal });
+        else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '', signal);
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
-        else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);
-        else r = await openLinuxApp(t);
+        else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t], undefined, signal);
+        else r = await openLinuxApp(t, signal);
+        signal?.throwIfAborted();
         // Not installed: say so plainly, so the model doesn't go hunting for it with scripts (which need a yes each).
         if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
@@ -1219,6 +1282,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (!isYes(await ask({ placeholder: question, choices: ['Install', "Don't install"] }, ctx?.signal))) throw new Error(`${userName} said no, so nothing was installed.`);
         const done = [];
         for (const k of list) {
+          ctx?.signal?.throwIfAborted();
           const r = await installSkill(k);
           done.push(`${r.slug}${k.files.length ? ` (with ${k.files.length} file${k.files.length === 1 ? '' : 's'})` : ''}${k.skipped ? `, leaving out ${k.skipped} (images, binaries or too big)` : ''}`);
         }

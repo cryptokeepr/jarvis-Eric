@@ -147,6 +147,15 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         }
         if (e.done) endTurn();
         return;
+      case 'replacement':
+        request = newTurn();
+        log('live_replacement', { turn: request, requestId: e.requestId });
+        return;
+      case 'cancelled':
+      case 'dispatch':
+      case 'skipped':
+        log(e.type === 'cancelled' ? 'live_cancel' : 'live_' + e.type, { id: e.id, requestId: e.requestId, cause: e.cause });
+        return;
       case 'tool':
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
