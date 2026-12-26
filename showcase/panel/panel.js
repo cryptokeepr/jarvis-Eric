@@ -1,5 +1,5 @@
 // The panel that opens from the menu bar or tray icon: a sidebar of pages. Home (what's going on) and Memory,
-// then a page per group of settings: Model, Appearance, Speaking, Listening, Shortcuts, General, Second brain, and What's new.
+// then a page per group of settings: Model, Decision Router, Appearance, Speaking, Listening, Shortcuts, General, Second brain, and What's new.
 // The sidecar owns every value: it sends the whole state when the panel opens and after each change, and the
 // panel sends back the same actions the menu used ({type:'menu', id}). Opened in a plain browser it shows a
 // labelled preview with sample data instead.
@@ -721,6 +721,50 @@
         el('div', { className: 'keyform' }, field(`${ADD}-key`, 'key', 'API key (optional)', { type: 'password', max: 1000 }), btn('Save', save, { k: `save:${ADD}` })),
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
+  // Decision Router: the first look at each request. Known apps open straight away by its local rules; the model picked
+  // here only suggests a route, for comparison. Its choice is its own: the main model on the Model page stays as it is.
+  const DECISION_MODELS = [['rules', 'Local rules'], ['laya', 'Laya'], ['gemini-decision-2', 'Gemini Decision 2'], ['jev', 'Jev']];
+  const DECISION_TIPS = {
+    rules: 'No decision model. Nothing extra leaves this computer.',
+    laya: 'Your own Laya server, on this computer or at home. It gets your words and the name of the app in front.',
+    'gemini-decision-2': "Google's, in the cloud, with your Gemini key. It gets your words and the name of the app in front.",
+    jev: "TypeSafe's, in the cloud, with its own key. It gets your words and the name of the app in front.",
+  };
+  function decisionPage() {
+    const d = state.decision ?? { on: false, provider: 'rules' }, id = d.provider, st = d.status, bad = st?.state === 'bad';
+    const name = DECISION_MODELS.find(([x]) => x === id)?.[1] ?? id;
+    const keyRow = (hint) => [
+      el('div', { className: 'setting' },
+        el('span', {}, `${name} key`, el('small', { textContent: d.keySaved?.[id] ? `Saved in ${where()}` : hint })),
+        el('span', { className: 'row-btns' },
+          link(ui.key === id ? 'Cancel' : d.keySaved?.[id] ? 'Change' : 'Add', () => toggleKey(id), { k: `addkey:${id}`, aria: d.keySaved?.[id] ? `Change the ${name} key` : `Add a ${name} key` }),
+          d.keySaved?.[id] && ui.key !== id ? armed('Remove', 'Confirm', `decisionkey-remove:${id}`, `decisionkey_remove:${id}`, `Remove the ${name} key`) : null)),
+      keyForm(id, name, (key) => send({ type: 'panel_decisionkey', provider: id, key }))];
+    const saveAddress = () => send({ type: 'panel_laya', endpoint: (ui.laya ?? d.endpoint ?? '').trim() });
+    return [group('Decision Router', 'The first look at every request.', null,
+      toggle('Use the Decision Router', 'Opens the apps it knows straight away.', d.on, () => act('decision_on'), 'decision_on'),
+      d.on ? el('p', { className: 'sub', textContent: 'Decision model' }) : null,
+      d.on ? picks('Decision model', DECISION_MODELS, id, (x) => { ui.key = null; ui.laya = null; act(`decision:${x}`); }, 'decision', DECISION_TIPS) : null,
+      d.on && id !== 'rules' ? el('div', { className: 'reveal', 'data-anim': `decision-${id}` },
+        el('div', { className: 'setting' },
+          el('span', {}, el('span', { className: 'acct-name' }, name, st?.state === 'ready' ? el('span', { className: 'led on', 'aria-hidden': 'true' }) : null),
+            el('small', { className: `wrap${bad ? ' bad' : ''}`, textContent: st?.text ?? 'Not checked yet.', role: bad ? 'alert' : null })),
+          el('span', { className: 'row-btns' }, link('Check again', () => act('decision_check'), { k: 'decision_check', aria: `Check ${name} again`, disabled: st?.state === 'checking' }))),
+        id === 'laya' ? [
+          el('p', { className: 'sub', textContent: 'Server address' }),
+          el('div', { className: 'keyform' },
+            el('span', { className: 'px field' }, el('input', { id: 'laya-address', type: 'text', value: ui.laya ?? d.endpoint ?? '', 'aria-label': 'Laya server address', placeholder: 'http://127.0.0.1:8000', autocomplete: 'off', spellcheck: false, maxLength: 500,
+              on: { input: (e) => { ui.laya = e.target.value; }, keydown: (e) => { if (e.key === 'Enter') { saveAddress(); e.target.blur(); } } } })),
+            btn('Save', saveAddress, { k: 'save:laya-address' })),
+          ...keyRow('Only if your server asks for one')] : null,
+        id === 'jev' ? keyRow('Needed to use Jev') : null,
+        id === 'gemini-decision-2' ? el('div', { className: 'setting' },
+          el('span', {}, 'Gemini key', el('small', { textContent: 'The one you already use for Gemini' })),
+          el('span', { className: 'row-btns' }, link('Open Model', () => { ui.tabs.model = 'accounts'; show('model', true); }, { k: 'decision_model', aria: 'Open the accounts on the Model page' }))) : null,
+      ) : null,
+      el('p', { className: 'why wrap', textContent: !d.on ? 'Off: your main model handles every request.'
+        : id === 'rules' ? 'Everything else goes to your main model.' : `Everything else goes to your main model. ${name} only suggests a route for now, to compare in the logs.` }))];
+  }
   function appearancePage() {
     const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
@@ -1151,7 +1195,7 @@
   }
 
   // ---------------------------------------------------------------- render
-  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
+  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, decision: decisionPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
   function render(focusKey, animate = false) {
     if (!state) return;
@@ -1210,7 +1254,7 @@
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;
-    disarm(); ui.key = null; ui.rec = null;
+    disarm(); ui.key = null; ui.rec = null; ui.laya = null;
     for (const t of TABS) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
@@ -1390,6 +1434,9 @@
         { id: 'scout', label: 'Scout', hint: 'Web research.', value: 'gemini:gemini-3.8-flash', via: 'own', uses: 'gemini:gemini-3.8-flash' },
         { id: 'builder', label: 'Builder', hint: 'Code, pages and scripts.', value: '', via: 'hybrid', uses: 'anthropic:claude-sonnet-5' },
         { id: 'writer', label: 'Writer', hint: 'Documents, slides and copy.', value: '', via: '', uses: '' } ] },
+      // ?decision=laya|jev|gemini-decision-2|rules|off; &down: the picked model isn't ready.
+      decision: { on: q.get('decision') !== 'off', provider: q.get('decision') && q.get('decision') !== 'off' ? q.get('decision') : 'gemini-decision-2', endpoint: '', keySaved: { jev: !q.has('down') },
+        status: q.has('down') ? { state: 'bad', text: { laya: "Can't reach the Laya server. Is it running?", jev: 'Add your Jev key below.' }[q.get('decision')] ?? 'No Gemini key. Add one on the Model page.' } : { state: 'ready', text: 'Ready' } },
       // If a limit is reached: backups 1 and 2 (the Gemini model is free while Claude is at its limit, so it's in use).
       fallbacks: { on: true, slots: ['gemini:gemini-3.8-flash', ''], limited: [{ label: 'Claude', until: at + 40 * 60e3 }], using: 'gemini:gemini-3.8-flash' },
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
@@ -1434,6 +1481,8 @@
       // A look change comes back as new state, as from the sidecar, so Jarvis's reaction can be seen.
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
+      if (id === 'decision_on') { s.decision.on = !s.decision.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('decision:')) { s.decision.provider = id.slice(9); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

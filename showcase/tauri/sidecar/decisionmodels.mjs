@@ -49,3 +49,59 @@ export async function askDecision(provider, { text, questions }, { signal, fetch
   if (!answers || typeof answers !== 'object') fail('bad_answer');
   return answers;
 }
+
+// ---------- whether the picked model can be used, for the Decision Router page ----------
+export const DECISION_NAMES = { laya: 'Laya', 'gemini-decision-2': 'Gemini Decision 2', jev: 'Jev' };
+/** Why a model isn't ready, in one short line. code: an error's code from askDecision ('ok' has no line). */
+export function decisionWhy(id, code) {
+  const name = DECISION_NAMES[id] ?? 'The model';
+  if (code === 'no_key') return id === 'gemini-decision-2' ? 'No Gemini key. Add one on the Model page.' : `Add your ${name} key below.`;
+  if (code === 'bad_address') return 'That address won\'t do: use http on this computer or your home network, https elsewhere.';
+  if (code === 'http_401' || code === 'http_403') return `${name} refused the key.`;
+  if (code === 'http_400') return `${name} refused the request. The key may be wrong.`;
+  if (code === 'http_429') return `${name} is at its usage limit for now.`;
+  if (code === 'http_404') return id === 'laya' ? 'Something answers there, but not Laya.' : `${name} isn't available to this account.`;
+  if (/^http_5/.test(code)) return `${name} has a problem on its side.`;
+  if (code === 'timeout') return `${name} didn't answer in time.`;
+  if (code === 'bad_answer') return `${name} answered something I can't read.`;
+  if (code === 'key_store') return 'I couldn\'t read the saved key.';
+  return id === 'laya' ? 'Can\'t reach the Laya server. Is it running?' : `Can't reach ${name}. Check the connection.`;
+}
+const codeOf = (e) => (typeof e?.code === 'string' && /^(no_key|bad_address|bad_answer|key_store|http_\d+)$/.test(e.code) ? e.code : e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'failed');
+
+/**
+ * What's known about the picked model. provider(): it (decisionProvider), or null. check() asks it one made-up question
+ * (nothing of theirs is sent); saw(id, code) is how a real request went. An answer about a model, address or key that
+ * isn't the current one any more is dropped.
+ */
+export function createDecisionStatus({ provider, changed = () => {}, fetch, now = Date.now, timeoutMs = 8000 }) {
+  let last = null, serial = 0, checking = 0; // last: { of, code, at }; checking: the check still running, or 0
+  const of = (p) => `${p.id} ${p.url}`;
+  const set = (p, code) => { const was = last; last = { of: of(p), code, at: now() }; if (was?.code !== code || was?.of !== last.of) changed(); };
+  return {
+    state() {
+      const p = provider();
+      if (!p) return null;
+      const code = last?.of === of(p) ? last.code : null;
+      if (checking || !code) return { state: checking ? 'checking' : 'unknown', text: checking ? 'Checking…' : 'Not checked yet.' };
+      return code === 'ok' ? { state: 'ready', text: 'Ready' } : { state: 'bad', text: decisionWhy(p.id, code) };
+    },
+    /** staleMs: skip it when it was checked less than this long ago. */
+    async check({ staleMs = 0 } = {}) {
+      const p = provider();
+      if (!p) { checking = 0; return null; }
+      if (staleMs && last?.of === of(p) && now() - last.at < staleMs) return last.code;
+      const mine = checking = ++serial;
+      changed();
+      let code = 'ok';
+      try { await askDecision(p, { text: 'Open the calculator', questions: { opens: { type: 'noul', instructions: 'Is this a request to open an app?' } } }, { fetch, signal: AbortSignal.timeout(timeoutMs) }); }
+      catch (e) { code = codeOf(e); }
+      if (mine !== checking) return null; // a newer check, or forget(), took over
+      checking = 0;
+      last = null; set(p, code);
+      return code;
+    },
+    saw(id, code) { const p = provider(); if (p?.id === id && !checking) set(p, code ?? 'ok'); },
+    forget() { last = null; checking = 0; },
+  };
+}

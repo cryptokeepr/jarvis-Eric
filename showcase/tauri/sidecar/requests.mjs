@@ -102,6 +102,18 @@ export function wantsApp(text, inUse = new Set()) {
   return apps.length === 1 && !inUse.has(apps[0]) ? apps[0] : null;
 }
 
+// Opening one known app in any plain wording ("ممكن الحين تفتح لي الحاسبة"), for the direct path, where no model reads
+// the sentence: an opening word, one app, and nothing but request words around it. Showing or giving can mean what's
+// in the app, and a "no" or "wait" left after the correction can turn the meaning round, so those go to the model.
+const opens = /(?:^| )(?:افتح|افتحلي|تفتح|تفتحلي|شغل|open|launch)(?: |$)/;
+const unsure = /(?:^| )(?:لا|no|wait|لحظه|لحظة|show|give|وريني|عطني|اعطني)(?: |$)/;
+export function simpleOpen(text) {
+  const said = correction(text) || text, direct = directOpen(said);
+  if (direct) return direct;
+  const words = normalize(said), app = wantsApp(said);
+  return app && opens.test(words) && !unsure.test(words) ? onlyOpens(said, app) : null;
+}
+
 export function prepareStep(scope, name, args) {
   scope.controller.signal.throwIfAborted();
   const rest = correction(scope.text);

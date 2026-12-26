@@ -69,8 +69,9 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { classicRequests, correction } from './requests.mjs';
 import { guardTools } from './loopguard.mjs';
-import { decisionProvider } from './decisionmodels.mjs';
+import { createDecisionStatus, DECISION_NAMES, decisionProvider, layaUrl } from './decisionmodels.mjs';
 import { createDecisionRouter } from './decisionrouter.mjs';
+import { cameToFront, directReply, directRoute } from './directroute.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
@@ -134,7 +135,7 @@ const DEFAULTS = {
   provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
-  decisionRouter: null, // Stage 0 (decisionrouter.mjs), observing: { enabled, provider: 'rules' | 'gemini-decision-2' | 'laya' | 'jev', laya, jev }; null = local rules only
+  decisionRouter: null, // Stage 0 (decisionrouter.mjs, directroute.mjs): { enabled, provider: 'rules' | 'gemini-decision-2' | 'laya' | 'jev', laya: { endpoint, model }, jev: { model } }; null = on, local rules only
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
   subagents: false, // the master switch for subagents: specialists the chat hands background work to (subagents.mjs)
   delegate: 'ask', // 'ask': hand work to subagents only when they ask for an agent or background work; 'auto': also by itself
@@ -290,6 +291,7 @@ const speech = createSpeaker({
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
 async function syncGeminiVoiceKey() {
+  forgetDecisionKeys(); // Gemini Decision 2 uses the same key
   if (ttsKeys.gemini === 'own') return;
   if (tts().id === 'gemini') await useTts('gemini');
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
@@ -565,11 +567,52 @@ let stickyUntil = 0, stickyPick = null, restoreTimer = null;
 const limits = createLimits();
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
 const requests = classicRequests();
-// Stage 0 (decisionrouter.mjs), observing: proposes a route for each request and logs it beside what really happened.
-const stage0 = createDecisionRouter({ log: (kind, data) => logLine(kind, data), front: () => stage0Front(), on: () => config.decisionRouter?.enabled !== false, model: () => decisionProvider(config.decisionRouter, { key: decisionKey }) });
+// Stage 0 (decisionrouter.mjs): proposes a route for each request and logs it beside what really happened. Opening an
+// app it knows is done without the main model (openDirectly, below); its proposals change nothing else.
+const stage0On = () => config.decisionRouter?.enabled !== false;
+const decisionPick = () => decisionProvider(config.decisionRouter, { key: decisionKey });
+const stage0 = createDecisionRouter({ log: (kind, data) => { logLine(kind, data); if (kind === 'router_decision' && data.by !== 'rules') decisionSeen(data); }, front: () => stage0Front(), on: stage0On, model: decisionPick });
+const decisionStatus = createDecisionStatus({ provider: decisionPick, changed: () => panel() });
+function decisionSeen({ by, error }) {
+  if (/^http_40[013]$/.test(error ?? '')) forgetDecisionKeys(); // maybe changed outside this page: read it again next time
+  decisionStatus.saw(by, error);
+}
 // The front window already looked up for the request (talking, typing), else a look of its own.
 const stage0Front = () => (frontSoon && Date.now() - frontSoon.at < 8000 ? frontSoon.p : whereNow());
-const decisionKey = async (id) => (id === 'gemini' ? (await voiceKey('gemini'))[0] : secrets.get(`decision-${id}`));
+// The model's key, read from the secret store once and then kept in memory: the store took up to half of each decision.
+const decisionKeys = new Map();
+let decisionKeysRead = 0;
+function forgetDecisionKeys() { decisionKeys.clear(); decisionKeysRead++; }
+async function decisionKey(id) {
+  if (decisionKeys.has(id)) return decisionKeys.get(id);
+  const mine = decisionKeysRead;
+  let key;
+  try { key = id === 'gemini' ? (await voiceKey('gemini'))[0] : await secrets.get(`decision-${id}`); } catch { throw Object.assign(new Error('key_store'), { code: 'key_store' }); }
+  if (key && mine === decisionKeysRead) decisionKeys.set(id, key); // not one that was changed while it was being read
+  return key;
+}
+// The Decision Router page: a change applies from the next request, and the picked model is checked straight away.
+function setDecision(patch) {
+  config.decisionRouter = { enabled: true, provider: 'rules', ...config.decisionRouter, ...patch };
+  saveConfig(); menu();
+  if (stage0On()) decisionStatus.check().catch(() => {});
+}
+async function saveDecisionKey(id, key) {
+  const name = DECISION_NAMES[id];
+  if (key != null && !/^[\x21-\x7e]{8,512}$/.test(key)) return panelNote(`That doesn't look like a ${name} key.`, true);
+  try { if (key == null) await secrets.delete(`decision-${id}`); else await secrets.set(`decision-${id}`, key); } catch (e) {
+    const p = problem('key', e, { store: KEY_STORE });
+    return panelNote(p.text, true, p);
+  }
+  forgetDecisionKeys(); decisionStatus.forget();
+  panelNote(key == null ? `${name} key removed.` : `${name} key saved.`);
+  await decisionStatus.check();
+  panel();
+}
+const decisionState = () => {
+  const saved = config.decisionRouter, id = Object.hasOwn(DECISION_NAMES, saved?.provider ?? '') ? saved.provider : 'rules';
+  return { on: stage0On(), provider: id, status: stage0On() ? decisionStatus.state() : null, endpoint: String(saved?.laya?.endpoint ?? ''), keySaved: { gemini: decisionKeys.has('gemini'), jev: decisionKeys.has('jev'), laya: decisionKeys.has('laya') } };
+};
 // The subagents that can be handed work now: the models picked for them, else hybrid's for their kind of job.
 const crewNow = () => (config.subagents ? activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null) : []);
 // Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open.
@@ -1309,7 +1352,7 @@ async function runLearn(why) {
 /** Starts a clean conversation and learns from the outgoing setup chat when applicable. */
 function freshSession(why) {
   const old = session;
-  session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; pruneSessions();
+  session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; directDone.length = 0; pruneSessions();
   return why === 'intro' && old?.messages.length ? memoryPass(old, why) : Promise.resolve([]);
 }
 
@@ -1470,6 +1513,67 @@ const liveCall = createLiveCall({
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
 });
 // news: the agent ids this system turn passes on.
+// Stage 0's direct path (directroute.mjs): opens an app it knows with the same `open` tool the model has, looks whether
+// it came to the front, and says so, all without the main model. True when the request is over (done or cancelled);
+// false hands it to the main model, which is told what was tried.
+const directDone = []; // what was opened this way since the main model last heard, for its next request
+async function openDirectly(text, req) {
+  const app = MAC ? directRoute(text) : null; // only macOS can say here whether the app came up
+  if (!app) return false;
+  const { signal } = req.controller;
+  if (signal.aborted) return true;
+  busy = true; quiet = false; autoTurn = null; controller = req.controller;
+  saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
+  activity.asked(text); req.listed = true; menu();
+  const turn = startRequest(), id = `direct-${turn}`, t0 = Date.now(), args = { target: app.target };
+  frontSoon = null; lastFailed = false; lastReply = '';
+  logLine('request', { turn, requestId: req.id, path: 'direct', chars: text.length });
+  ui({ kind: 'agent', e: { type: 'start' } });
+  const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
+  turnVoice = voice;
+  let over = true, running = true;
+  const ended = (ok, result) => {
+    if (!running) return;
+    running = false;
+    activity.end(id, !ok); panel();
+    stage0.toolEnd(req, id, signal.aborted ? null : ok, result);
+    ui({ kind: 'agent', e: { type: 'tool_end', id, isError: !ok } });
+  };
+  try {
+    logLine('tool', toolLog({ turn, id, name: 'open', args }));
+    stage0.direct(req); stage0.tool(req, id, 'open', args);
+    ui({ kind: 'agent', e: { type: 'tool', id, anim: anim('open', args) } });
+    if (activity.start(id, 'open', args)) panel();
+    const result = await tools.find((t) => t.name === 'open').execute(args, { signal, toolCallId: id });
+    const sure = await cameToFront(app, { signal });
+    ended(sure, result);
+    logLine('tool_done', { turn, id, ms: Date.now() - t0, seen: sure });
+    lastReply = directReply(app, text, sure); lastFailed = !sure;
+    ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
+    voice?.say(lastReply); voice?.end();
+    ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null } });
+    directDone.push(`Before this message they asked for ${app.target} and it was opened for them directly${sure ? '' : ', but it was not seen coming to the front'}.`);
+    if (directDone.length > 5) directDone.shift();
+  } catch (e) {
+    ended(false);
+    voice?.abort();
+    if (signal.aborted) {
+      lastFailed = !quiet;
+      ui({ kind: 'agent', e: quiet ? { type: 'done' } : { type: 'error', message: 'Okay, stopping.', speech: null } });
+    } else {
+      over = false;
+      logLine('tool_error', { turn, id, ms: Date.now() - t0, result: String(e?.message ?? e).slice(0, 300) });
+      req.note = [req.note, `Opening ${app.target} directly was just tried for this message and failed: ${String(e?.message ?? e).slice(0, 200)}`].filter(Boolean).join(' ');
+    }
+  } finally {
+    busy = false; turnVoice = null;
+    for (const left of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id: left, isError: true } });
+    if (over) { stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000); }
+    logLine('request_done', { turn, path: 'direct', ms: Date.now() - t0, calls: 0, tools: 1, ...(over ? {} : { next: 'main model' }) });
+    menu();
+  }
+  return over;
+}
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
 async function prompt(text, image, note, byVoice, news, listenAfter, req, retrying) {
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
@@ -1480,6 +1584,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
   let retryNext = null;
   const retryCount = retrying?.count ?? 0;
   if (retrying) { if (session?.messages?.at(-1)?.role === 'user') session.messages.pop(); agent = null; }
+  if (!retrying && !image && !note && !intro && turnWords && stage0On() && await openDirectly(text, req)) return;
   const handoff = routeForTurn(turnWords || '(system)', retrying);
   const notReady = await readyAgent();
   if (req.controller.signal.aborted) return;
@@ -1489,7 +1594,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
   busy = true; quiet = false; autoTurn = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
-  if (!intro && !text.startsWith('(')) activity.asked(text);
+  if (!intro && !text.startsWith('(') && !req.listed) activity.asked(text);
   menu();
   controller = req.controller;
   agent.setSignal(controller.signal);
@@ -1548,7 +1653,8 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     const nudge = !agentish && !intro && !news && !handoff ? delegateNote(text, crewNow(), config.delegate) : '';
     const toAgent = agentish ? `${stamped}\n(They asked for an agent: call send_agent.)` : nudge ? `${stamped}\n${nudge}` : stamped;
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because })}` : toAgent;
-    const told = [brief?.note, req.note].filter(Boolean);
+    req.opened ??= directDone.splice(0).join(' '); // kept on the request: a retry on another model needs it too
+    const told = [brief?.note, req.note, req.opened].filter(Boolean);
     const sent = told.length ? `${asked}\n${told.map((n) => `(${n})`).join('\n')}` : asked;
     // An area snap rides along as an image in the same message.
     const content = image ? [{ type: 'text', text: `${sent}\n(Attached: the area of the screen I ${note ? 'marked' : 'selected'}.${note ? ` ${note}` : ''})` }, image] : sent;
@@ -1941,6 +2047,7 @@ async function removeVoiceKey(id = tts().id) {
   if (!t) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
+  forgetDecisionKeys();
   ttsKeys[id] = false;
   const used = t === tts();
   if (used) { speech.stop(); await useTts(id); } // Gemini falls back to the AI's Gemini key, if there is one
@@ -1979,7 +2086,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
     const p = problem('key', e, { store: KEY_STORE });
     return say(p.text, 'concerned', p);
   }
-  ttsKeys[t.id] = 'own';
+  ttsKeys[t.id] = 'own'; forgetDecisionKeys();
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
@@ -2382,6 +2489,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
+    decision: decisionState(),
     sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
@@ -2577,6 +2685,10 @@ async function onMenu(id, via) {
   // The two master switches.
   else if (id === 'hybrid') { config.hybrid = !config.hybrid; routeBack(); saveConfig(); menu(); }
   else if (/^delegate_(ask|auto)$/.test(id)) { config.delegate = id.slice(9); saveConfig(); menu(); }
+  else if (id === 'decision_on') setDecision({ enabled: !stage0On() });
+  else if (id.startsWith('decision:') && (id.slice(9) === 'rules' || Object.hasOwn(DECISION_NAMES, id.slice(9)))) setDecision({ provider: id.slice(9) });
+  else if (id === 'decision_check') { forgetDecisionKeys(); await decisionStatus.check(); panel(); }
+  else if (id === 'decisionkey_remove:jev' || id === 'decisionkey_remove:laya') await saveDecisionKey(id.slice(19), null);
   else if (id === 'subagents') { config.subagents = !config.subagents; saveConfig(); menu(); }
   // A specialist's model ('' = none: it follows hybrid models for its kind of job, or is not on the crew).
   else if (/^crew_(\w+):/.test(id)) {
@@ -3011,7 +3123,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.type === 'menu') onMenu(m.id, m.via).catch((e) => console.error('menu', e));
-  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); }
+  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); if (stage0On()) decisionStatus.check({ staleMs: 5 * 60_000 }).catch(() => {}); }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
@@ -3022,6 +3134,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
+  } else if (m.type === 'panel_decisionkey' && (m.provider === 'jev' || m.provider === 'laya') && typeof m.key === 'string') {
+    saveDecisionKey(m.provider, m.key.trim().slice(0, 1000)).catch((e) => console.error('decision key', e));
+  } else if (m.type === 'panel_laya' && typeof m.endpoint === 'string') {
+    const endpoint = m.endpoint.trim().slice(0, 500);
+    if (!layaUrl(endpoint)) panelNote('That address won\'t do. Use http on this computer or your home network, https elsewhere.', true);
+    else { setDecision({ laya: { ...config.decisionRouter?.laya, endpoint } }); panelNote('Laya address saved.'); }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {

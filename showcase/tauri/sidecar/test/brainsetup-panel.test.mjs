@@ -51,5 +51,16 @@ const check = sent.filter((m) => m.type === 'secondbrain' && m.op === 'check' &&
 assert.ok(check, 'the new root is checked straight away');
 assert.equal(check.form.root, `${HOME}/Desktop/Sam OS`, 'so the root is ~/Desktop/Sam OS');
 assert.equal(check.form.context, `${HOME}/Desktop/Sam OS/_context`, 'with the usual folders in it');
+// The Decision Router page, for each model: what's picked is sent, and every part of it is drawn (no stray objects).
+$('#nav-decision').dispatchEvent(new page.Event('click'));
+for (const id of ['laya', 'jev', 'rules', 'gemini-decision-2']) {
+  $(`[data-k="decision:${id}"]`).dispatchEvent(new page.Event('click'));
+  await tick(160);
+  assert.deepEqual(sent.at(-1), { type: 'menu', id: `decision:${id}` });
+  assert.equal($(`[data-k="decision:${id}"]`).getAttribute('aria-checked'), 'true');
+  assert.doesNotMatch($('#pane-decision').textContent, /\[object|undefined|null/, id);
+  assert.equal(!!$('#laya-address'), id === 'laya');
+  assert.equal(!!$(`#key-${id}`), id === 'laya' || id === 'jev');
+}
 console.log('brainsetup-panel: Create a New One starts at ~/Desktop/<First> OS ok');
 process.exit(0); // the page's own timers (the Home page's clock) would keep it running

@@ -90,6 +90,10 @@ your-notes/
 
 For text-only replies, Jarvis uses the language of the request. **Memory → What I remember** shows the saved preferences and useful project checkpoints. Classic updates memory in the background after finished requests. Live learns from the call when you hang up.
 
+## Decision Router
+
+The first look at every request. On a Mac, a plain "open Calculator" (or Calendar, Chrome, Safari or Edge, in Arabic or English) opens straight away without calling the main model. Everything else goes to the main model you picked. The **Decision Router** page also lets you pick a decision model that suggests a route for comparison: Laya on your own server, Gemini Decision 2 or Jev. It never changes your main model.
+
 ## Agent Desktop
 
 For more detailed accessibility snapshots, install [agent-desktop](https://github.com/cryptokeepr/agent-desktop) and ask Jarvis to connect its installed executable in read-only mode. Give Jarvis the full executable path if it is unavailable on the app's PATH. Jarvis shows the command for approval before connecting. On macOS, Agent Desktop needs Accessibility permission to inspect app controls. Jarvis uses its own app tools for actions, including submitting a search in the current YouTube tab.

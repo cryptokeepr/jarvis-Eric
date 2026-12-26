@@ -28,9 +28,10 @@ that call's memory pass. Saved notes are stored with the other memory entries an
 
 **Fish Audio** or **Google** (Gemini), whichever you pick as the voice, receives the text of each reply to speak it, only if spoken replies are on. It uses your own key for that service (for Gemini, the Gemini key you added for the AI is used unless you save a separate one for the voice).
 
-**A decision model**, only if you pick one under `decisionRouter` in `settings.json` (none is picked by default): Google's
+**A decision model**, only if you pick one on the **Decision Router** page (none is picked by default): Google's
 Gemini Decision 2, TypeSafe's Jev, or a Laya server you run yourself. It receives the words of each request and the name
 of the app in front, to propose how to handle it. The proposal is only logged for comparison, without your words.
+Checking whether it's ready sends it a fixed example sentence, never yours. With **Local rules** nothing is sent.
 
 **GitHub** is used to download a skill when you ask Jarvis to install one
 (the link you gave, or the page it found for it).

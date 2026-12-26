@@ -1,11 +1,11 @@
-// Stage 0, observing: for each request (typed, Classic speech or a Live utterance) it proposes a route and compares it
-// with what the assistant then did. It only watches. Nothing waits for it, nothing reads its answer to act, and its
-// failures stay here. Three log lines, never with the user's words or what a tool was given:
+// Stage 0: for each request (typed, Classic speech or a Live utterance) it proposes a route and compares it with what
+// the assistant then did. The watcher here only watches: nothing waits for it, nothing reads its answer to act, and its
+// failures stay here. The one request carried out without the main model is directroute.mjs's, by the rules below alone. Three log lines, never with the user's words or what a tool was given:
 //   router_decision  what was proposed, by whom, and how long deciding took
 //   router_dropped   an answer that came after its request was cancelled or its words changed; its route isn't kept
 //   router_result    the tools that really ran, the time to the first effect, and whether the proposals matched
 import { askDecision } from './decisionmodels.mjs';
-import { adds, correction, directOpen, normalize, opened, ordered } from './requests.mjs';
+import { adds, correction, normalize, opened, ordered, simpleOpen } from './requests.mjs';
 
 export const ROUTES = ['CLI_Action', 'Desktop_GUI', 'Browser_Task', 'Web_Search', 'Complex_Reasoning'];
 const TIMEOUT_MS = 1500;
@@ -33,7 +33,7 @@ export function decideByRules(text, { app = '' } = {}) {
   const out = (route, action, tool, confidence, more) => ({ route, action, tool, confidence, risk, ...more });
   const open = t.match(OPEN), verbs = t.split(' ').filter((w) => VERBS.test(w)).length;
   if (!t || (open && !open[1])) return out('Complex_Reasoning', 'clarify', null, 0.3);
-  const name = directOpen(said);
+  const name = simpleOpen(text);
   if (name) return out(name === 'youtube' ? 'Browser_Task' : 'CLI_Action', 'direct', 'open', 0.95, { expect: name });
   if (ordered(said) || adds(said) || verbs > 1) return out('Complex_Reasoning', 'plan', null, 0.85);
   if (SEARCH.test(t)) {
@@ -171,7 +171,7 @@ export function createDecisionRouter({ log = () => {}, front = () => '', on = ()
     if (o.written) return;
     o.written = true;
     const tools = [...o.tools.values()];
-    const line = { ...ids(o), chars: o.chars, tools: tools.map((t) => t.name), failed: tools.filter((t) => t.ok === false).length };
+    const line = { ...ids(o), chars: o.chars, ...(o.direct ? { path: 'direct' } : {}), tools: tools.map((t) => t.name), failed: tools.filter((t) => t.ok === false).length };
     if (o.cancelled) { log('router_result', { ...line, outcome: 'cancelled' }); return; }
     const actual = actualRoute(tools);
     // The first thing that changed or fetched something and worked. right: the rules knew which app was asked for,
@@ -206,6 +206,8 @@ export function createDecisionRouter({ log = () => {}, front = () => '', on = ()
       o.timer = setTimeout(safe(() => decide(o)), settleMs);
       o.timer.unref?.();
     }),
+    /** This request was carried out by the direct path (directroute.mjs), for the result line. */
+    direct: safe((req) => { const o = watched.get(req); if (o) o.direct = true; }),
     tool: safe((req, id, name, args) => {
       const o = watched.get(req);
       if (!o || o.written) return;

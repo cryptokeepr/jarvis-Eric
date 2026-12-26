@@ -2,7 +2,7 @@
 // and that it never touches the request it watches. No network: the models are a fake fetch. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { askDecision, decisionProvider, layaUrl } from '../decisionmodels.mjs';
+import { askDecision, createDecisionStatus, decisionProvider, decisionWhy, layaUrl } from '../decisionmodels.mjs';
 import { actualRoute, createDecisionRouter, decideByRules } from '../decisionrouter.mjs';
 import { createLiveBrain } from '../livebrain.mjs';
 import { classicRequests, requestScope } from '../requests.mjs';
@@ -225,10 +225,42 @@ const z = { parse: (x) => x };
   assert.equal(await play(false), await play(true));
 }
 
-{ // The wiring: sidekick never uses what the router says, nor waits for it.
+// ---------- whether the picked model is ready ----------
+{
+  let saved = { provider: 'jev' }, key = null, reply = async () => answers('CLI_Action'), changes = 0;
+  const st = createDecisionStatus({ provider: () => decisionProvider(saved, { key: async () => key }), changed: () => changes++, fetch: (...a) => reply(...a), timeoutMs: 20 });
+  assert.equal(st.state().state, 'unknown');
+  await st.check();
+  assert.deepEqual(st.state(), { state: 'bad', text: 'Add your Jev key below.' });
+  key = 'k'; await st.check();
+  assert.equal(st.state().state, 'ready');
+  st.saw('jev', 'http_429');
+  assert.match(st.state().text, /usage limit/, 'a real request says how it is too');
+  st.saw('laya'); assert.equal(st.state().state, 'bad', "another model's answer changes nothing");
+  st.saw('jev'); assert.equal(st.state().state, 'ready');
+  assert.ok(changes >= 4);
+  // An answer about the model that was picked before never lands on the new one.
+  let late; reply = () => new Promise((r) => { late = r; });
+  const old = st.check(); await until(() => late);
+  assert.equal(st.state().state, 'checking');
+  saved = { provider: 'laya', laya: { endpoint: 'http://127.0.0.1:9' } };
+  reply = async () => { throw new TypeError('fetch failed'); };
+  await st.check(); late(answers('CLI_Action')); await old;
+  assert.match(st.state().text, /Can't reach the Laya server/);
+  saved = { provider: 'laya', laya: { endpoint: 'http://example.com' } };
+  assert.equal(st.state().state, 'unknown', 'a new address starts over');
+  await st.check(); assert.match(st.state().text, /address/);
+  saved = null; assert.equal(await st.check(), null); assert.equal(st.state(), null);
+  for (const code of ['http_401', 'http_404', 'http_500', 'timeout', 'bad_answer', 'key_store', 'failed']) assert.ok(decisionWhy('laya', code).length < 100);
+}
+
+{ // The wiring: nothing in sidekick waits for or reads the watcher; only the direct path acts, by the rules alone.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const uses = src.split('\n').filter((l) => /\bstage0\./.test(l));
-  assert.equal(uses.length, 4);
+  assert.equal(uses.length, 6);
   for (const l of uses) assert.doesNotMatch(l, /await stage0|= stage0\.|return stage0|\(stage0\./, l);
+  assert.equal(src.match(/directRoute\(/g).length, 1);
+  assert.match(src, /stage0On\(\) && await openDirectly\(text, req\)/, 'and only while the router is on');
+  assert.doesNotMatch(fs.readFileSync(new URL('../directroute.mjs', import.meta.url), 'utf8'), /askDecision|decideByModel/);
 }
 console.log('decisionrouter: ok');
