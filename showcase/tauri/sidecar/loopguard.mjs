@@ -38,7 +38,7 @@ const sorted = (v) => (Array.isArray(v) ? v.map(sorted)
 export function actionKey(name, args = {}) {
   const steps = args?.steps;
   if (name === 'act_in_app' && Array.isArray(steps) && steps.length && steps.every((s) => s?.do === 'scroll')) {
-    return `act_in_app|scroll|${String(args.target ?? 'front').toLowerCase()}|${steps.map((s) => [s.direction ?? 'down', s.text ?? '', s.id ?? '', s.to_end ? 'end' : '', ...(s.pane ? [s.pane] : [])].join(':')).join(',')}`;
+    return `act_in_app|scroll|${String(args.target ?? 'front').toLowerCase()}|${steps.map((s) => [s.direction ?? 'down', s.text ?? '', s.id ?? '', s.to_end ? 'end' : '', ...(s.pane ? [s.pane, s.page ?? '', s.heading ?? ''] : [])].join(':')).join(',')}`;
   }
   return `${name}|${JSON.stringify(sorted(args ?? {}))}`;
 }

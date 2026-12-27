@@ -740,7 +740,7 @@ func scrollListFor(_ app: AXUIElement, _ w: Win, _ list: AXUIElement, _ option: 
 /// Presses an element, or clicks its middle if it can't be pressed. Scrolls it into view first.
 func activate(_ e: AXUIElement) {
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
-    if axRole(e) == "AXMenuItem" || AXUIElementPerformAction(e, kAXPressAction as CFString) == .success {
+    if axRole(e) == "AXMenuItem" || AXUIElementPerformAction(thumbButton(e) ?? e, kAXPressAction as CFString) == .success {
         if axRole(e) == "AXMenuItem" { AXUIElementPerformAction(e, kAXPressAction as CFString) }
         return
     }
@@ -1134,7 +1134,19 @@ func moveTo(_ p: CGPoint) {
     if inBackground { bgPoint = p; return }
     CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
 }
-func sendScroll(_ e: CGEvent) { if inBackground { e.location = bgPoint; e.postToPid(bgPid!) } else { e.post(tap: .cghidEventTap) } }
+/// Where in its window an event sent straight to an app lands. Not in the public headers; without it Chrome drops a wheel
+/// event sent to it, and the scroll falls back to the real cursor.
+let setWindowSpot = dlsym(dlopen(nil, RTLD_LAZY), "CGEventSetWindowLocation").map { unsafeBitCast($0, to: (@convention(c) (CGEvent, CGPoint) -> Void).self) }
+func sendScroll(_ e: CGEvent) {
+    guard inBackground else { e.post(tap: .cghidEventTap); return }
+    e.location = bgPoint
+    if let w = bgWin, let setWindowSpot {
+        // The window's number: under the pointer, able to take the event, and the event's own (51).
+        for f in [CGEventField.mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, CGEventField(rawValue: 51)!] { e.setIntegerValueField(f, value: Int64(w.id)) }
+        setWindowSpot(e, CGPoint(x: bgPoint.x - w.x, y: bgPoint.y - w.y))
+    }
+    e.postToPid(bgPid!)
+}
 /// A click without the cursor: focuses the text field at that spot, or presses the nearest pressable thing there.
 /// False when nothing there can be focused or pressed (then the real cursor is needed).
 func bgClick(_ pid: pid_t, _ p: CGPoint) -> Bool {
@@ -1815,6 +1827,11 @@ case "--self-test":
         check(scrolled ? "a message at its end has more above only" : "a message at its top has more below only", e.above.count == (scrolled ? 1 : 0) && e.below.count == (scrolled ? 0 : 1) && e.seen.count == 2)
     }
     check("a pane moved when its things did, not when one of them changed", paneMoved([leftHalf, rightHalf], [leftHalf.offsetBy(dx: 0, dy: -9), .zero]) && !paneMoved([leftHalf, rightHalf, leftHalf], [leftHalf, rightHalf, leftHalf.offsetBy(dx: 0, dy: -9)]))
+    let viewer = CGRect(x: 0, y: 100, width: 800, height: 600), flat = CGRect(x: 0, y: 700, width: 700, height: 0)
+    func pdf(_ first: CGRect, _ last: CGRect?) -> PdfView { PdfView(box: viewer, page: 3, total: 9, pages: [], page1: first, last: last) }
+    check("a PDF is at its end only when its last page's bottom edge shows", pdf(flat, CGRect(x: 0, y: 100, width: 700, height: 590)).atEnd == true && pdf(flat, CGRect(x: 0, y: 100, width: 700, height: 600)).atEnd == false && pdf(flat, flat).atEnd == false)
+    check("a PDF whose last page isn't listed yet doesn't say", pdf(flat, nil).atEnd == nil && pdf(CGRect(x: 0, y: 103, width: 700, height: 597), nil).atTop == true)
+    check("a page moved when many pixels changed, not for a blinking cursor", { let a = [UInt8](repeating: 255, count: 1000); var b = a; b[5] = 0; return !pixelsMoved(a, b) && pixelsMoved(a, a.map { _ in 0 }) }())
     check("a scroll amount is steps when small and points when big", paneDistance(2, height: 600) == 240 && paneDistance(300, height: 600) == 300 && paneDistance(nil, height: 600) == 510)
     check("only Gmail's own address is taken for a mail page", isMailPage("https://mail.google.com/mail/u/0/#inbox") && !isMailPage("https://example.com/?u=mail.google.com") && !isMailPage("https://mail.google.com.example.com/"))
     exit(bad == 0 ? 0 : 1)
@@ -1930,7 +1947,10 @@ case "ui":
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
     if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winInfo(w), "controls": items].merging(people) { a, _ in a }) }
     let scan = scanText(uiApp, w)
-    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""].merging(people) { a, _ in a })
+    let pdf: [String: Any] = pdfView(uiApp, w).map { v in
+        ["pdf": ["page": v.page ?? 0, "total": v.total ?? 0, "headings": pdfHeadings(v).map { ["text": String($0.text.prefix(80)), "level": $0.level, "page": $0.page] }] as [String: Any]]
+    } ?? [:]
+    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""].merging(people) { a, _ in a }.merging(pdf) { a, _ in a })
 
 case "tabs":
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
@@ -2200,7 +2220,7 @@ case "act":
                 if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
                 done.append("clicked \(info["label"] ?? "field")")
             } else {
-                if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success, let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if AXUIElementPerformAction(thumbButton(e) ?? e, kAXPressAction as CFString) != .success, let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
                 done.append("clicked \(info["label"] ?? "control")")
             }
             Thread.sleep(forTimeInterval: 0.15)
@@ -2416,6 +2436,28 @@ case "act":
         case "scroll":
             // Scroll the page, or a list/dropdown/panel under a control or text: direction up/down/left/right, amount in steps.
             let dir = (s["direction"] as? String ?? "down").lowercased()
+            // A PDF in the browser: its viewer, whatever part was named (there is only the one).
+            if dir == "down" || dir == "up", s["id"] == nil, s["text"] == nil {
+                let asked = (s["pane"] as? String) == "pdf"
+                var pdf = pdfView(app, w)
+                // The viewer lists its pages a moment after it is first asked.
+                let until = Date().addingTimeInterval(4)
+                while pdf == nil ? asked : pdf!.pages.isEmpty, Date() < until { checkCancellation(); Thread.sleep(forTimeInterval: 0.3); pdf = pdfView(app, w) }
+                if asked, pdf == nil { out(["ok": false, "error": "Step \(i + 1): no PDF viewer in this window's open tab, so nothing was scrolled.", "done": done]) }
+                if let pdf {
+                    let toEnd = (s["to_end"] as? Bool) == true, up = dir == "up"
+                    emitStep(i, "scroll", nil, at: CGPoint(x: pdf.box.midX, y: pdf.box.midY), label: toEnd ? "\(dir) to the end" : dir)
+                    let r = (s["page"] as? Int).map { pdfToPage(app, w, $0, pdf) } ?? (s["heading"] as? Int).map { pdfToHeading(app, w, $0, pdf) }
+                        ?? ((s["keep_going"] as? Bool) == true && !toEnd ? keepScrolling("PDF", up: up) { pdfView(app, w).map { scrollPdf(app, w, up: up, amount: nil, toEnd: false, first: $0) } ?? .failed("the PDF closed while it was scrolling") }
+                            : scrollPdf(app, w, up: up, amount: s["amount"] as? Int, toEnd: toEnd, first: pdf))
+                    switch r {
+                    case .done(let what, _): done.append(what)
+                    case .failed(let why): if !userBusy, wrongFront == nil { out(["ok": false, "error": "Step \(i + 1): \(why).", "done": done]) }
+                    }
+                    if !onlyPanes { controls = walk(app, w) }
+                    continue
+                }
+            }
             // One part of a mail page, by name; or the open message when nothing says what to scroll there.
             let named = (s["pane"] as? String).flatMap { PaneKind(rawValue: $0) }
             if dir == "down" || dir == "up", named != nil || (s["id"] == nil && s["text"] == nil && BROWSERS.contains(w.app)) {
@@ -2432,7 +2474,7 @@ case "act":
                 if let found, let kind = named ?? (found[.message] != nil ? .message : found[.list] != nil ? .list : nil) {
                     let toEnd = (s["to_end"] as? Bool) == true
                     emitStep(i, "scroll", nil, at: found[kind].map { CGPoint(x: $0.box.midX, y: $0.box.midY) }, label: toEnd ? "\(dir) to the end" : dir)
-                    let r = (s["keep_going"] as? Bool) == true && !toEnd ? keepScrolling(app, w, kind, up: dir == "up", first: found)
+                    let r = (s["keep_going"] as? Bool) == true && !toEnd ? keepScrolling(kind.name, up: dir == "up") { readPanes(app, w).map { scrollPane(app, w, kind, up: dir == "up", amount: nil, toEnd: false, first: $0.panes) } ?? .failed("the page changed while it was scrolling") }
                         : scrollPane(app, w, kind, up: dir == "up", amount: s["amount"] as? Int, toEnd: toEnd, first: found)
                     switch r {
                     case .done(let what, _): done.append(what)

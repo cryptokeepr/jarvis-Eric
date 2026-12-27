@@ -170,8 +170,8 @@ async function launchApp(name, hands, signal) {
   }
   return false;
 }
-// Scrolling one part of a mail page (hands/panes.swift): only the macOS helper can.
-const PANE_HELP = process.platform === 'darwin' ? "in Gmail, always add pane:'message' (the open message) or pane:'list' (the list of messages), whichever they mean, with target 'front' and no read_window first; when they just say scroll while a message is open, they mean the message. Leave amount out for about one screenful, and scroll once per request. The beginning or top is direction:'up' with to_end:true; the end is direction:'down' with to_end:true. When they want it to go on until they say stop, one step with keep_going:true does it all: it scrolls and pauses by itself until its end or until they speak, so say nothing while it runs. The result says which part moved and whether it is at its end: only say it reached the end when the result says so. Read what it shows now with read_window if you need it. " : '';
+// Scrolling one part of a mail page, or a PDF (hands/panes.swift, pdf.swift): only the macOS helper can.
+const PANE_HELP = process.platform === 'darwin' ? "in a PDF open in the browser, always add pane:'pdf' (the same goes for the rest here; the result names the page it is on now). To go to a page there, {do:'scroll', pane:'pdf', page:3}, also when they say to click that page in the list down the side; to a heading, {do:'scroll', pane:'pdf', heading:2}, its number in read_window's list of the PDF's headings. In Gmail, always add pane:'message' (the open message) or pane:'list' (the list of messages), whichever they mean, with target 'front' and no read_window first; when they just say scroll while a message is open, they mean the message. Leave amount out for about one screenful, and scroll once per request. The beginning or top is direction:'up' with to_end:true; the end is direction:'down' with to_end:true. When they want it to go on until they say stop, one step with keep_going:true does it all: it scrolls and pauses by itself until its end or until they speak, so say nothing while it runs. The result says which part moved and whether it is at its end: only say it reached the end when the result says so. Read what it shows now with read_window if you need it. " : '';
 
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
 function controlList(controls, texts = []) {
@@ -368,6 +368,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return res;
   }
+  // A PDF in the browser's viewer: where it is, and its headings by number, to go to one.
+  const pdfNote = (pdf) => (!pdf ? '' : `PDF, on page ${pdf.page} of ${pdf.total}. ${pdf.headings.length
+    ? `Headings (number, page; the viewer often marks all of them alike, so tell the main ones by their words and numbering): ${pdf.headings.map((h, i) => `${i + 1} p${h.page} "${h.text}"`).join(' | ')}`
+    : 'It marks no headings (a scan has none).'}\n`);
   async function readWindow(target = 'front', ctx) {
     ctx?.signal?.throwIfAborted();
     const t = /^(current|current page|current tab)$/i.test(String(target ?? '').trim()) ? 'front' : String(target || 'front');
@@ -382,7 +386,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
     if (!res.controls.length) return `${head}\n${res.note}`;
-    return `${head}${profileNote(res.window.app, res.controls, res.profiles)}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
+    return `${head}${profileNote(res.window.app, res.controls, res.profiles)}\n${pdfNote(res.pdf)}${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
   // ---------- which tab, whose profile (tabs.mjs) ----------
   // The user's own words for this request: Live passes a way to read them (they're still being written down), Classic
@@ -986,7 +990,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             // in anyway; they're dropped instead of failing the whole call.
             do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
             id: z.number().int().optional(), field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
-            key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(), ...(PANE_HELP ? { pane: z.enum(['message', 'list']).optional(), keep_going: z.boolean().optional() } : {}),
+            key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(), ...(PANE_HELP ? { pane: z.enum(['message', 'list', 'pdf']).optional(), keep_going: z.boolean().optional(), page: z.number().int().optional(), heading: z.number().int().optional() } : {}),
             x: z.number().optional(), y: z.number().optional(), seconds: z.number().optional(),
           })).min(1).max(40),
         }),

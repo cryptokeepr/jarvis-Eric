@@ -227,26 +227,24 @@ func scrollPane(_ app: AXUIElement, _ w: Win, _ kind: PaneKind, up: Bool, amount
 }
 
 /// A screenful at a time, with a pause to read, until its end, the user speaks (`softStop`) or they use the mouse or keys.
-func keepScrolling(_ app: AXUIElement, _ w: Win, _ kind: PaneKind, up: Bool, first: [PaneKind: PaneView]) -> PaneScroll {
+func keepScrolling(_ name: String, up: Bool, once: () -> PaneScroll) -> PaneScroll {
     let way = up ? "up" : "down", began = Date()
-    var panes = first, turns = 0
-    softStop = "kept scrolling the \(kind.name) \(way), and stopped because the user spoke"
+    var turns = 0
+    softStop = "kept scrolling the \(name) \(way), and stopped because the user spoke"
     defer { softStop = nil }
     func theirs() -> Bool {
         turns > 0 && [CGEventType.keyDown, .leftMouseDown, .scrollWheel].contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < min(2, -began.timeIntervalSinceNow) }
     }
     while -began.timeIntervalSinceNow < 90 {
-        let r = scrollPane(app, w, kind, up: up, amount: nil, toEnd: false, first: panes)
+        let r = once()
         guard case .done(let what, let atEdge) = r, !atEdge else { return r }
         turns += 1
         let next = Date().addingTimeInterval(2.5)
         while Date() < next {
             checkCancellation()
-            if theirs() { return .done("kept scrolling the \(kind.name) \(way), and stopped because the user took the mouse or keys. \(what)", atEdge: false) }
+            if theirs() { return .done("kept scrolling the \(name) \(way), and stopped because the user took the mouse or keys. \(what)", atEdge: false) }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        guard let now = readPanes(app, w)?.panes else { return .failed("the page changed while it was scrolling") }
-        panes = now
     }
-    return .done("kept scrolling the \(kind.name) \(way) for a minute and a half; NOT at its \(up ? "top" : "end") yet. The user hasn't said stop: call this again to carry on", atEdge: false)
+    return .done("kept scrolling the \(name) \(way) for a minute and a half; NOT at its \(up ? "top" : "end") yet. The user hasn't said stop: call this again to carry on", atEdge: false)
 }

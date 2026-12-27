@@ -22,7 +22,7 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   console.error('not progress');
 }
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
-if (a[0] === 'ui') o = { ok: true, window: win, controls: win.controls ?? (win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : []), texts: [], note: 'Nothing to list.' };
+if (a[0] === 'ui') o = { ok: true, window: win, ...(win.pdf ? { pdf: win.pdf } : {}), controls: win.controls ?? (win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : []), texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
 console.log(JSON.stringify(o));
@@ -69,6 +69,17 @@ assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length =
   fs.writeFileSync(log, '');
   await assert.rejects(tool('act_in_app').execute({ target: 'current', steps }, ctx), /window or tab changed/);
   assert.ok(!calls().some((c) => c[0] === 'act'));
+  fs.rmSync(frontFile);
+}
+
+// A PDF's page and headings come with the reading, numbered for {do:'scroll', pane:'pdf', heading}.
+{
+  const frontFile = path.join(dir, 'front.json');
+  const win = { id: 7, app: 'Chrome', title: 'a.pdf', url: 'https://example.com/a.pdf' };
+  fs.writeFileSync(frontFile, JSON.stringify({ ...win, pdf: { page: 2, total: 9, headings: [{ text: 'Intro', level: 1, page: 1 }, { text: 'Method', level: 2, page: 4 }] } }));
+  assert.match(await tool('read_window').execute({ target: 'front' }), /on page 2 of 9\. Headings .*1 p1 "Intro" \| 2 p4 "Method"/);
+  fs.writeFileSync(frontFile, JSON.stringify({ ...win, pdf: { page: 1, total: 3, headings: [] } }));
+  assert.match(await tool('read_window').execute({ target: 'front' }), /marks no headings/);
   fs.rmSync(frontFile);
 }
 
