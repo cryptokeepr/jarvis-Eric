@@ -52,6 +52,13 @@ assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length =
   const win = { id: 7, app: 'Chrome', title: 'YouTube', url: 'https://www.youtube.com/feed/subscriptions' };
   const steps = [{ do: 'fill', id: 1, text: 'قناة التقنية' }, { do: 'key', key: 'return' }];
   fs.writeFileSync(frontFile, JSON.stringify(win));
+  // Scrolling needs no reading first (7 of 12 real scrolls stopped here before anything moved); a click with it still does.
+  fs.writeFileSync(log, '');
+  const down = { do: 'scroll', direction: 'down', ...(process.platform === 'darwin' ? { pane: 'message' } : {}) };
+  const schema = tool('act_in_app').parameters;
+  assert.deepEqual(schema.parse({ steps: [down] }).steps, [down], 'the part to scroll reaches the helper');
+  assert.match(await tool('act_in_app').execute({ target: 'current', steps: [down] }, ctx), /scroll/);
+  assert.deepEqual(JSON.parse(calls().find((c) => c[0] === 'act')[1]).steps, [down]);
   await assert.rejects(tool('act_in_app').execute({ target: 'current', steps }, ctx), /Call read_window/);
   assert.match(await tool('read_window').execute({ target: 'front' }), /بحث/);
   fs.writeFileSync(log, '');

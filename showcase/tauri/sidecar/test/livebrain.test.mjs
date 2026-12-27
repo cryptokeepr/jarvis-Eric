@@ -647,4 +647,28 @@ if (process.platform === 'darwin') {
   }
 }
 
+{ // Scrolling on and on ends when they speak, with an answer. The request's own words arriving late don't end it.
+  let spoke = null, aborted = null;
+  const tools = [{ name: 'act_in_app', description: 'x', parameters: z.object({}), execute: (a, ctx) => new Promise((res) => {
+    spoke = ctx.spoke; aborted = ctx.signal;
+    ctx.spoke.addEventListener('abort', () => res('In Chrome: stopped.'), { once: true });
+  }) }];
+  const { t, brain } = setup({ tools });
+  await brain.start(); await until(() => t.calls.length);
+  const s = t.calls[0];
+  s.server({ setupComplete: {} });
+  s.server({ serverContent: { inputTranscription: { text: 'keep scrolling' } } });
+  callTool(s, 'k1', 'act_in_app', {});
+  await until(() => spoke);
+  s.server({ serverContent: { inputTranscription: { text: ' until I say so' } } });
+  assert.equal(spoke.aborted, false, 'late words of the same request');
+  const now = Date.now; Date.now = () => now() + 5000;
+  try { s.server({ serverContent: { inputTranscription: { text: ' stop' } } }); } finally { Date.now = now; }
+  assert.equal(spoke.aborted, true);
+  assert.equal(aborted.aborted, false, 'told to stop, not cancelled');
+  await until(() => responses(s).length);
+  assert.match(responses(s)[0].response.output, /stopped/);
+  brain.stop();
+}
+
 console.log('livebrain: ok');

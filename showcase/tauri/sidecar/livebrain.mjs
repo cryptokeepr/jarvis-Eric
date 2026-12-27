@@ -118,6 +118,10 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
+  // New words while a tool runs ("stop"): scrolling on and on ends there. The first moments are still the request's own words
+  // arriving late.
+  const LATE_WORDS = 2000;
+  const spokeUp = () => { for (const e of running.values()) if (Date.now() - e.began > LATE_WORDS) e.spoke.abort(); };
   const live = createLive({
     ...liveOpts,
     systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
@@ -146,6 +150,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
         scope.text = '';
         scope.mayReplace = true;
       }
+      if (e.type === 'interrupted' || (e.type === 'caption' && e.who === 'user' && !e.done)) spokeUp();
       if (e.type === 'caption' && e.who === 'user' && !e.done) caption(e.text);
       if (e.type === 'toolCall') return batch(e.calls);
       if (e.type === 'toolCancel') return e.ids.forEach((id) => {
@@ -189,11 +194,11 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   }
 
   async function run({ id, name, args }, owner) {
-    const ac = new AbortController();
+    const ac = new AbortController(), spoke = new AbortController();
     const key = id ?? Symbol(name);
     if (desktop.has(name)) owner.desktopWork = true;
     if (name === 'open') (owner.launched ??= []).push(opened(args), opened({ target: args?.app }));
-    running.set(key, { ac, owner, id, name, utterance });
+    running.set(key, { ac, spoke, began: Date.now(), owner, id, name, utterance });
     emit({ type: 'tool', id, name, args, requestId: owner.id });
     router?.tool(owner, key, name, args);
     const cancelled = new Promise(resolve => ac.signal.addEventListener('abort', () => resolve(null), { once: true }));
@@ -208,7 +213,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
           const parsed = parse(tool, input);
           dispatched = true;
           emit({ type: 'dispatch', id, requestId: owner.id });
-          return tool.execute(parsed, { signal: ac.signal, toolCallId: id, requestId: owner.id, said: () => owner.text });
+          return tool.execute(parsed, { signal: ac.signal, spoke: spoke.signal, toolCallId: id, requestId: owner.id, said: () => owner.text });
         });
         ac.signal.throwIfAborted();
         const content = typeof raw === 'string' ? raw : raw?.content ?? '';

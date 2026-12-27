@@ -114,6 +114,16 @@ assert.equal(LOOP_LIMIT, 3);
   assert.equal(out[1].changed, false);
 }
 
+// The open message and the list beside it are two different scrolls.
+{
+  const { state, call } = setup();
+  const part = (pane) => ({ target: 'front', steps: [{ do: 'scroll', direction: 'down', pane }] });
+  for (let i = 0; i < 3; i++) await call('act_in_app', part('message'));
+  await assert.rejects(call('act_in_app', part('message')), /nothing changed after 3 tries/);
+  await call('act_in_app', part('list'));
+  assert.equal(state.runs, 4);
+}
+
 // Regression: each request counts from zero. Four "scroll down" messages in a row (a PDF whose text doesn't follow the
 // scroll) used to add up across requests and the fourth was refused.
 {

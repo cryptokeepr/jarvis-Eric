@@ -31,8 +31,13 @@ func cancellationPending(_ fd: Int32) -> Bool {
     return poll(&input, 1, 0) > 0
 }
 let watchParent = ProcessInfo.processInfo.environment["JARVIS_CANCEL_STDIN"] == "1"
+/// Set while scrolling on and on: being told to stop is then how it ends, not a failure. What to answer.
+var softStop: String?
 func checkCancellation() {
-    if watchParent && cancellationPending(STDIN_FILENO) { fail("Request cancelled") }
+    if watchParent && cancellationPending(STDIN_FILENO) {
+        if let softStop { out(["ok": true, "done": [softStop]].merging(bgWin.map { ["window": winInfo($0)] } ?? [:]) { a, _ in a }) }
+        fail("Request cancelled")
+    }
 }
 setvbuf(stdout, nil, _IOLBF, 0)
 func out(_ o: [String: Any]) -> Never {
@@ -1765,6 +1770,53 @@ case "--self-test":
     check("a tab is found again by its title, a new unread count aside", findTab(["Docs", "(4) BMW - YouTube"], at: 1, title: "(3) BMW - YouTube") == 1)
     check("a tab that moved is found when only one has its title", findTab(["New", "Docs", "YouTube"], at: 1, title: "YouTube") == 2)
     check("two with that title, or none: not guessed", findTab(["YouTube", "Docs", "YouTube"], at: 1, title: "YouTube") == nil && findTab(["Docs"], at: 0, title: "YouTube") == nil)
+    // A made-up mail page: a side bar, the list (rows with checkboxes) and the open message, on either side of each other.
+    func mailPage(list: CGRect?, message: CGRect?, scrolled: Bool = false, sections: Bool = false) -> [PaneNode] {
+        var n: [PaneNode] = []
+        func add(_ role: String, _ f: CGRect, _ up: Int, sub: String = "") -> Int { n.append(PaneNode(role: role, sub: sub, frame: f, parent: up, end: n.count + 1)); return n.count - 1 }
+        let page = add("AXWebArea", CGRect(x: 0, y: 0, width: 1200, height: 700), -1)
+        let bar = add("AXGroup", CGRect(x: 0, y: 0, width: 180, height: 700), page, sub: "AXLandmarkNavigation")
+        _ = add("AXStaticText", CGRect(x: 0, y: 0, width: 80, height: 16), bar)
+        let main = add("AXGroup", CGRect(x: 180, y: 0, width: 1020, height: 700), page, sub: "AXLandmarkMain")
+        if let f = list {
+            let holder = add("AXGroup", f, main), table = add("AXTable", f, add("AXGroup", f, holder))
+            for k in 0..<3 {
+                let row = add("AXRow", CGRect(x: f.minX, y: f.minY + CGFloat(k) * 40, width: f.width, height: 40), table)
+                _ = add("AXCheckBox", CGRect(x: f.minX, y: f.minY + CGFloat(k) * 40, width: 20, height: 20), add("AXCell", n[row].frame, row))
+                _ = add("AXStaticText", CGRect(x: f.minX + 30, y: f.minY + CGFloat(k) * 40, width: 90, height: 16), row)
+            }
+        }
+        if let f = list, sections { // a second section, all of it out of view
+            let flat = CGRect(x: f.maxX, y: f.maxY, width: 0, height: 0), row = add("AXRow", flat, add("AXTable", flat, add("AXGroup", flat, n.firstIndex { $0.frame == f }!)))
+            _ = add("AXCheckBox", flat, row); _ = add("AXStaticText", flat, row)
+        }
+        if let f = message {
+            let body = add("AXGroup", f, main)
+            // A table of its own, without checkboxes, doesn't make it a list.
+            _ = add("AXCell", CGRect(x: f.minX, y: f.minY, width: 50, height: 20), add("AXRow", CGRect(x: f.minX, y: f.minY, width: 50, height: 20), add("AXTable", CGRect(x: f.minX, y: f.minY, width: 50, height: 20), body)))
+            // Flat on the bottom edge both times: only its place in the page tells which way the first one went.
+            _ = add("AXStaticText", CGRect(x: f.minX, y: scrolled ? f.maxY : f.minY, width: 100, height: scrolled ? 0 : 16), body)
+            _ = add("AXStaticText", CGRect(x: f.minX, y: f.minY + 100, width: 100, height: 16), body)
+            _ = add("AXStaticText", CGRect(x: f.minX, y: scrolled ? f.minY + 200 : f.maxY, width: 100, height: scrolled ? 16 : 0), body)
+        }
+        for i in n.indices.reversed() where n[i].parent >= 0 { n[n[i].parent].end = max(n[n[i].parent].end, n[i].end) }
+        return n
+    }
+    let leftHalf = CGRect(x: 180, y: 40, width: 500, height: 660), rightHalf = CGRect(x: 680, y: 40, width: 520, height: 660)
+    for (l, m, how) in [(leftHalf, rightHalf, "list left"), (rightHalf, leftHalf, "list right")] {
+        let n = mailPage(list: l, message: m), p = findPanes(n)
+        check("the message and the list are told apart, \(how)", p[.list].map { n[$0].frame } == l && p[.message].map { n[$0].frame } == m)
+    }
+    check("a list in sections isn't at its end while one is out of view", { let n = mailPage(list: leftHalf, message: rightHalf, sections: true), p = findPanes(n); return p[.message].map { n[$0].frame } == rightHalf && { b in !paneSplit(b.held.map { n[$0].frame }, box: b.box).below.isEmpty }(paneBox(n, p[.list]!, page: n[0].frame)) }())
+    check("only the list on screen: no open message", { let p = findPanes(mailPage(list: leftHalf, message: nil)); return p[.list] != nil && p[.message] == nil }())
+    check("only a message on screen: no list", { let p = findPanes(mailPage(list: nil, message: rightHalf)); return p[.list] == nil && p[.message] != nil }())
+    for scrolled in [false, true] {
+        let n = mailPage(list: leftHalf, message: rightHalf, scrolled: scrolled), b = paneBox(n, findPanes(n)[.message]!, page: n[0].frame), e = paneSplit(b.held.map { n[$0].frame }, box: b.box)
+        check(scrolled ? "a message at its end has more above only" : "a message at its top has more below only", e.above.count == (scrolled ? 1 : 0) && e.below.count == (scrolled ? 0 : 1) && e.seen.count == 2)
+    }
+    check("a pane moved when its things did, not when one of them changed", paneMoved([leftHalf, rightHalf], [leftHalf.offsetBy(dx: 0, dy: -9), .zero]) && !paneMoved([leftHalf, rightHalf, leftHalf], [leftHalf, rightHalf, leftHalf.offsetBy(dx: 0, dy: -9)]))
+    check("a scroll amount is steps when small and points when big", paneDistance(2, height: 600) == 240 && paneDistance(300, height: 600) == 300 && paneDistance(nil, height: 600) == 510)
+    check("only Gmail's own address is taken for a mail page", isMailPage("https://mail.google.com/mail/u/0/#inbox") && !isMailPage("https://example.com/?u=mail.google.com") && !isMailPage("https://mail.google.com.example.com/"))
     exit(bad == 0 ? 0 : 1)
 
 case "trusted":
@@ -2017,7 +2069,10 @@ case "act":
         AXUIElementSetAttributeValue(axw, kAXMainAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
     }
-    var controls = walk(app, w)
+    // Scrolling a named part of a mail page looks at the page itself: listing the controls would only add seconds on a page
+    // the size of Gmail, and buried whether it was at the end.
+    let onlyPanes = steps.allSatisfy { ($0["do"] as? String) == "scroll" && $0["pane"] != nil && $0["id"] == nil }
+    var controls = onlyPanes ? [] : walk(app, w)
     // What the plan's ids mean: the list it was made from. Filling YouTube's search adds a Clear button, so counting
     // again after the fill made the next step's id press Clear instead of Search. A click starts a new list.
     var listed = controls
@@ -2361,6 +2416,33 @@ case "act":
         case "scroll":
             // Scroll the page, or a list/dropdown/panel under a control or text: direction up/down/left/right, amount in steps.
             let dir = (s["direction"] as? String ?? "down").lowercased()
+            // One part of a mail page, by name; or the open message when nothing says what to scroll there.
+            let named = (s["pane"] as? String).flatMap { PaneKind(rawValue: $0) }
+            if dir == "down" || dir == "up", named != nil || (s["id"] == nil && s["text"] == nil && BROWSERS.contains(w.app)) {
+                let mail = named != nil || (axWindow(app, w).flatMap { webArea($0) }.map { isMailPage($0.1) } ?? false)
+                var found = mail ? readPanes(app, w)?.panes : nil
+                // Chrome builds its page's accessibility tree only once asked: the first time takes a moment.
+                let until = Date().addingTimeInterval(4)
+                while named != nil, found?[named!] == nil, Date() < until, found == nil || found?[.list] == nil {
+                    checkCancellation(); Thread.sleep(forTimeInterval: 0.3)
+                    found = readPanes(app, w)?.panes
+                    if named == .list, found?[.message] != nil, until.timeIntervalSinceNow < 3 { break } // a page, just without a list
+                }
+                if named != nil, found == nil { out(["ok": false, "error": "Step \(i + 1): no web page in this window to find the message in, so nothing was scrolled.", "done": done]) }
+                if let found, let kind = named ?? (found[.message] != nil ? .message : found[.list] != nil ? .list : nil) {
+                    let toEnd = (s["to_end"] as? Bool) == true
+                    emitStep(i, "scroll", nil, at: found[kind].map { CGPoint(x: $0.box.midX, y: $0.box.midY) }, label: toEnd ? "\(dir) to the end" : dir)
+                    let r = (s["keep_going"] as? Bool) == true && !toEnd ? keepScrolling(app, w, kind, up: dir == "up", first: found)
+                        : scrollPane(app, w, kind, up: dir == "up", amount: s["amount"] as? Int, toEnd: toEnd, first: found)
+                    switch r {
+                    case .done(let what, _): done.append(what)
+                    // Busy, or another app in front: that step's own error says so.
+                    case .failed(let why): if !userBusy, wrongFront == nil { out(["ok": false, "error": "Step \(i + 1): \(why).", "done": done]) }
+                    }
+                    if !onlyPanes { controls = walk(app, w) }
+                    continue
+                }
+            }
             let n = max(1, min(30, (s["amount"] as? Int) ?? 5))
             var p = CGPoint(x: w.x + w.w / 2, y: w.y + w.h / 2)
             let winRect = CGRect(x: w.x, y: w.y, width: w.w, height: w.h).insetBy(dx: 4, dy: 4)
@@ -2471,6 +2553,7 @@ case "act":
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = (switched ? windows().first { $0.id == w.id } : nil) ?? resolve(target) ?? w
         let app2 = w2.pid == w.pid ? app : axApp(w2)
+        if onlyPanes { out(["ok": true, "done": done, "window": winInfo(w2)]) }
         let now = settle(app2, w2).map { $0.1 }
         out(["ok": true, "done": done, "window": winInfo(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)].merging(profilePicker(app2, w2).map { ["profiles": $0.map { $0.name }] } ?? [:]) { a, _ in a })
     }

@@ -38,7 +38,7 @@ const sorted = (v) => (Array.isArray(v) ? v.map(sorted)
 export function actionKey(name, args = {}) {
   const steps = args?.steps;
   if (name === 'act_in_app' && Array.isArray(steps) && steps.length && steps.every((s) => s?.do === 'scroll')) {
-    return `act_in_app|scroll|${String(args.target ?? 'front').toLowerCase()}|${steps.map((s) => [s.direction ?? 'down', s.text ?? '', s.id ?? '', s.to_end ? 'end' : ''].join(':')).join(',')}`;
+    return `act_in_app|scroll|${String(args.target ?? 'front').toLowerCase()}|${steps.map((s) => [s.direction ?? 'down', s.text ?? '', s.id ?? '', s.to_end ? 'end' : '', ...(s.pane ? [s.pane] : [])].join(':')).join(',')}`;
   }
   return `${name}|${JSON.stringify(sorted(args ?? {}))}`;
 }
@@ -51,7 +51,7 @@ const signalOf = (raw) => {
 // Looking is never refused: it is the step the guard itself asks for, and it changes nothing.
 const LOOKS = new Set(['take_screenshot']);
 // act_in_app without "Now showing:" (the helper sent no controls) says nothing about the screen, so it can't show a loop.
-const saysNothing = (name, raw) => name === 'act_in_app' && typeof raw === 'string' && !/\nNow showing: /.test(raw);
+const saysNothing = (name, raw) => name === 'act_in_app' && typeof raw === 'string' && !/\nNow showing: |is already at its|already in view/.test(raw);
 const digest = (s) => createHash('sha1').update(String(s)).digest('hex').slice(0, 12);
 // Why a call failed, as a short code from the helper's and the tools' error wording: never the message itself, which
 // holds screen text and what was asked for. First match wins.

@@ -170,6 +170,9 @@ async function launchApp(name, hands, signal) {
   }
   return false;
 }
+// Scrolling one part of a mail page (hands/panes.swift): only the macOS helper can.
+const PANE_HELP = process.platform === 'darwin' ? "in Gmail, always add pane:'message' (the open message) or pane:'list' (the list of messages), whichever they mean, with target 'front' and no read_window first; when they just say scroll while a message is open, they mean the message. Leave amount out for about one screenful, and scroll once per request. The beginning or top is direction:'up' with to_end:true; the end is direction:'down' with to_end:true. When they want it to go on until they say stop, one step with keep_going:true does it all: it scrolls and pauses by itself until its end or until they speak, so say nothing while it runs. The result says which part moved and whether it is at its end: only say it reached the end when the result says so. Read what it shows now with read_window if you need it. " : '';
+
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
 function controlList(controls, texts = []) {
   const vis = controls.filter((c) => !c.offscreen), off = controls.filter((c) => c.offscreen).slice(0, 15);
@@ -332,7 +335,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     return beforeRunning(now ? `${msg}${WINDOW_NOW}${now}` : msg);
   }
   const hands = (...args) => invokeHands(args);
-  async function invokeHands(args, signal) {
+  // spoke: they said something new. Only scrolling on and on ends at that, and still answers.
+  async function invokeHands(args, signal, spoke) {
     signal?.throwIfAborted();
     if (!HANDS) throw new Error('This needs the Jarvis app.');
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
@@ -349,7 +353,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     } : undefined;
     let r;
     const cooperative = acting && signal && process.platform === 'darwin' && !HANDS.endsWith('.mjs');
-    const cancellation = cooperative ? { stopAtBoundary: signal, env: { ...process.env, JARVIS_CANCEL_STDIN: '1' } } : { signal };
+    const cancellation = cooperative ? { stopAtBoundary: spoke && /"keep_going":true/.test(args[1]) ? AbortSignal.any([signal, spoke]) : signal, env: { ...process.env, JARVIS_CANCEL_STDIN: '1' } } : { signal };
     try { r = await runHands(args, { timeout: 120_000, onLine, ...cancellation }); signal?.throwIfAborted(); } finally { if (acting) ui({ kind: 'hands', on: false }); }
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
@@ -647,7 +651,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // send or sign out ask first, as the helper does for click_text. An error after that is marked partial: steps
   // before the click have run, so the plan isn't to be run again whole.
   async function runAct(plan, ctx) {
-    const act = p => invokeHands(['act', JSON.stringify(p)], ctx?.signal);
+    const act = p => invokeHands(['act', JSON.stringify(p)], ctx?.signal, ctx?.spoke);
     try { return await act(plan); } catch (err) {
       ctx?.signal?.throwIfAborted();
       const i = +(/^Step (\d+): no visible text "/.exec(String(err?.message ?? err))?.[1] ?? 0) - 1;
@@ -974,7 +978,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
+        description: `Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll, or when the user asks to scroll: ${PANE_HELP}{do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.`,
         parameters: z.object({
           target: z.string().optional(),
           steps: z.array(z.object({
@@ -982,14 +986,17 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             // in anyway; they're dropped instead of failing the whole call.
             do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
             id: z.number().int().optional(), field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
-            key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(),
+            key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(), ...(PANE_HELP ? { pane: z.enum(['message', 'list']).optional(), keep_going: z.boolean().optional() } : {}),
             x: z.number().optional(), y: z.number().optional(), seconds: z.number().optional(),
           })).min(1).max(40),
         }),
         executionMode: 'sequential',
         execute: async ({ target = 'front', steps: given }, ctx) => {
-          const asked = String(target || 'front');
           const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do)).map((s) => asId(s, lastRead?.controls));
+          // Scrolling the page in front touches nothing on it, so "current" needs no reading first.
+          const onlyScrolls = steps.length > 0 && steps.every((s) => (s.do === 'scroll' || s.do === 'wait') && s.id == null);
+          const readNow = lastRead?.turn === turn && (lastRead.target === 'front' || BROWSERS.test(lastRead.app ?? ''));
+          const asked = target === 'current' && onlyScrolls && !readNow ? 'front' : String(target || 'front');
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
           if (!steps.length) return readWindow(asked === 'current' ? 'front' : asked, ctx);
           if (!allowActions()) throw new Error(actionsOff);
