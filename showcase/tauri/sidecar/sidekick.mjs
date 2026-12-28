@@ -46,7 +46,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { createSpeaker, BEATS, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, BEATS, keyRefusedText, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
@@ -2137,7 +2137,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
   const a = await speech.check();
   if (!a.ok) {
     await useTts(was);
-    return say(a.reason === 'key' ? `That key didn't work. Copy it again from ${t.site} and retry.` : `I couldn't reach ${t.name}. Check the connection and try again.`, 'concerned');
+    return say(keyRefusedText(a.reason, t), 'concerned');
   }
   // Gemini's account check passes for keys it then won't speak with (a region it refuses, say): try a word first.
   const tried = t.id === 'gemini' ? await speech.probe() : { ok: true };
@@ -2158,6 +2158,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
   menu(); if (onboarding) obState();
   voiceProblemAt = 0; // a new key's first failure is said straight away
   if (!tried.ok) return say(`${t.name} key saved, but it won't speak yet: ${voiceWhy(tried.message)}. Replies are text until it does.`, 'concerned');
+  if (a.spend) return say(`${t.name} key saved, but it's at its spending limit. Raise it at ${t.site}.`, 'concerned');
   note?.(`${t.name} key saved. Voice is on.`);
   speakLine(speech.model.endsWith('-free') ? "Voice is on, on Fish Audio's free model since the account has no credit." : 'Voice is on. This is how I sound.');
 }

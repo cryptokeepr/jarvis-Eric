@@ -28,18 +28,31 @@ export const startRequest = (voice, rate = RATE) => ({
   prosody: { speed: 1, volume: 0, normalize_loudness: false },
 });
 
-/** Is the key good, and is there credit for the production model? Never throws. */
+/**
+ * Will this key speak, and is there credit for the paid models? Never throws. The key itself is asked first
+ * (GET /apikey/self: any valid key may, whatever its scopes); the balance after it, as a bonus: reading it takes
+ * billing:read, an admin's scope that a key made for speech doesn't have, so a refusal there says nothing about the key.
+ * { ok: true, credit: number | null (couldn't be read), spend?: true (at the key's own spending limit), status } or
+ * { ok: false, reason: 'key' | 'scope' (no tts:write) | 'refused' | 'busy' | 'server' | 'network', status }.
+ */
 export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {}) {
+  const get = (p) => fetchImpl(`${FISH_API}${p}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeout) });
+  let me, status = null;
   try {
-    const r = await fetchImpl(`${FISH_API}/wallet/self/api-credit`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeout) });
-    if (r.status === 401 || r.status === 403) return { ok: false, reason: 'key' };
-    if (!r.ok) return { ok: false, reason: 'network' };
-    const j = await r.json().catch(() => ({}));
-    const credit = Number.parseFloat(j.credit);
-    return { ok: true, credit: Number.isFinite(credit) ? credit : null };
+    const r = await get('/apikey/self');
+    status = r.status;
+    if (!r.ok) return { ok: false, reason: { 401: 'key', 403: 'refused', 429: 'busy' }[status] ?? 'server', status };
+    me = await r.json();
   } catch {
-    return { ok: false, reason: 'network' };
+    return { ok: false, reason: status ? 'server' : 'network', status };
   }
+  // A classic key may do everything; a scoped one only what it lists.
+  const scopes = me?.effective_scopes ?? me?.scopes, scoped = me?.key_type === 'scoped' && Array.isArray(scopes);
+  if (scoped && !scopes.includes('tts:write')) return { ok: false, reason: 'scope', status };
+  const spend = me?.spend_limit_exceeded === true ? { spend: true } : {};
+  const credit = scoped && !scopes.includes('billing:read') ? null : await get('/wallet/self/api-credit')
+    .then((r) => (r.ok ? r.json() : null)).then((j) => Number.parseFloat(j?.credit)).catch(() => NaN);
+  return { ok: true, credit: Number.isFinite(credit) ? credit : null, ...spend, status };
 }
 
 /**

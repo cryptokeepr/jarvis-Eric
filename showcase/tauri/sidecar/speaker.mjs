@@ -78,16 +78,27 @@ export function bundledBeats(dir = path.join(path.dirname(fileURLToPath(import.m
 export const voiceWhy = (message) => String(message ?? '').replace(/^(Gemini|Fish Audio):\s*/, '').replace(/[.\s]+$/, '');
 export function voiceProblemText(what, name) {
   if (what === 'key') return `My ${name} key isn't working, so replies are text for now.`;
+  if (what === 'scope') return `My ${name} key isn't allowed to speak, so replies are text for now.`;
+  if (what === 'spend') return `My ${name} key reached its spending limit, so replies are text for now.`;
   const why = typeof what === 'string' ? voiceWhy(what) : '';
   return why ? `My voice isn't working right now: ${why}. Replies are text for now.` : "My voice isn't working right now, so replies are text for now.";
 }
+
+// Why a key wasn't saved, from its account check (reason), for the field it was typed into.
+export const keyRefusedText = (reason, { name, site }) => ({
+  key: `That key didn't work. Copy it again from ${site} and retry.`,
+  scope: `That key can't speak. Turn on Text to Speech for it at ${site}.`,
+  refused: `${name} won't let that key in. Make a new one at ${site}.`,
+  busy: `${name} is getting too many requests. Try again in a minute.`,
+  server: `${name} is having trouble right now. Try again soon.`,
+}[reason] ?? `I couldn't reach ${name}. Check the connection and try again.`);
 
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
 export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
-  let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
+  let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null, checkingKey = null;
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
@@ -142,17 +153,17 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     return mine;
   }
 
-  // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }.
+  // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' | … (fishAccount) }.
   async function check() {
     if (!key) return { ok: false, reason: 'key' };
-    if (checking) return checking;
-    const p = P;
-    const mine = checking = p.account(key).then((a) => {
-      if (P !== p) return a; // the service was changed while this was out: its answer is about the old one
+    if (checking && checkingKey === key) return checking;
+    const p = P, k = checkingKey = key;
+    const mine = checking = p.account(k).then((a) => {
+      if (P !== p || key !== k) return a; // the service or key was changed while this was out: its answer is about the old one
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
       if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
-      log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
-      if (a.ok) warm();
+      log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model, ...(p.id === 'fish' ? { status: a.status, balance: a.ok ? a.credit != null : undefined, spend: a.spend } : {}) });
+      if (a.ok && !a.spend) warm();
       return a;
     }).finally(() => { if (checking === mine) checking = null; });
     return mine;
@@ -347,7 +358,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
             if (done) return;
-            if (!a.ok && a.reason === 'key') { onProblem('key'); return finish(); }
+            if (!a.ok && (a.reason === 'key' || a.reason === 'scope')) { onProblem(a.reason); return finish(); }
             if (tries < chain().length) {
               // Retry: the free tier when there's no credit, else the next model down (the free one again once at the bottom).
               const c = chain();
@@ -357,7 +368,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
               if (ended) v.end();
               return;
             }
-            onProblem(err.message);
+            onProblem(a.spend ? 'spend' : err.message);
           }
           finish();
         },

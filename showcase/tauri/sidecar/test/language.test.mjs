@@ -40,6 +40,8 @@ const ARABIC = /\p{Script=Arabic}/u;
   }
 }
 assert.match(voiceFailedLine('ar-SA', 'Gemini is rate limiting (x)', 'Gemini', 'e'), /حد الاستخدام/);
+assert.match(voiceFailedLine('ar-SA', 'scope', 'Fish Audio', 'e'), /صلاحية النطق/);
+assert.match(voiceFailedLine('ar-SA', 'spend', 'Fish Audio', 'e'), /حد الإنفاق/);
 assert.equal(voiceFailedLine('en-US', 'key', 'Gemini', 'e'), 'e');
 { // Arabic said aloud: its question mark ends a sentence and opens the mic, and symbols are said in Arabic.
   const out = [], s = new SpeechText((t) => out.push(t));

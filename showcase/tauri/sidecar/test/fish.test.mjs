@@ -97,13 +97,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   v.open(); assert.equal(got.errors.length, 1);
 }
 
-// Account check: key problems and network problems are told apart; never throws.
-const fake = (status, body) => async () => ({ status, ok: status < 300, json: async () => body });
-assert.deepEqual(await fishAccount('k', { fetchImpl: fake(200, { credit: '4.55' }) }), { ok: true, credit: 4.55 });
-assert.deepEqual(await fishAccount('k', { fetchImpl: fake(200, {}) }), { ok: true, credit: null });
-assert.deepEqual(await fishAccount('k', { fetchImpl: fake(401, {}) }), { ok: false, reason: 'key' });
-assert.deepEqual(await fishAccount('k', { fetchImpl: fake(500, {}) }), { ok: false, reason: 'network' });
-assert.deepEqual(await fishAccount('k', { fetchImpl: async () => { throw new Error('offline'); } }), { ok: false, reason: 'network' });
+// Account check: what the key may do is asked apart from the balance, and each refusal is told apart. Never throws.
+{
+  const seen = [];
+  const reply = (status, body = {}) => ({ status, ok: status < 300, json: async () => body });
+  const check = (self, wallet = reply(200, { credit: '4.55' })) => {
+    seen.length = 0;
+    return fishAccount('k', { fetchImpl: async (u) => { const p = new URL(u).pathname; seen.push(p); const r = p === '/apikey/self' ? self : wallet; if (r instanceof Error) throw r; return r; } });
+  };
+  const classic = reply(200, { key_type: 'classic', scopes: [], effective_scopes: ['billing:read', 'tts:write'] });
+  const scoped = (...s) => reply(200, { key_type: 'scoped', scopes: s, effective_scopes: s });
+  const offline = new Error('offline');
+  assert.deepEqual(await check(classic), { ok: true, credit: 4.55, status: 200 });
+  // Regression: a key that may speak but not read the balance was refused as a bad key.
+  assert.deepEqual(await check(scoped('tts:write')), { ok: true, credit: null, status: 200 });
+  assert.deepEqual(seen, ['/apikey/self'], 'not asked for what it may not read');
+  for (const w of [reply(401), reply(403), reply(503), reply(200), offline]) assert.deepEqual(await check(classic, w), { ok: true, credit: null, status: 200 });
+  assert.equal((await check(scoped('tts:write', 'billing:read'))).credit, 4.55);
+  assert.deepEqual(await check(scoped('stt:write')), { ok: false, reason: 'scope', status: 200 });
+  assert.equal((await check(reply(200, { key_type: 'classic', spend_limit_exceeded: true }))).spend, true);
+  for (const [status, reason] of [[401, 'key'], [403, 'refused'], [429, 'busy'], [500, 'server'], [503, 'server']]) assert.deepEqual(await check(reply(status)), { ok: false, reason, status });
+  assert.deepEqual(await check(offline), { ok: false, reason: 'network', status: null });
+  assert.deepEqual(await check({ status: 200, ok: true, json: async () => { throw new Error('not JSON'); } }), { ok: false, reason: 'server', status: 200 });
+}
 console.log('fish voice tests: passed');
 { // The choices the panel offers: real paid models, priciest first (falling back only goes cheaper), prices set.
   const { FISH_CHOICES, FISH_MODELS, FREE_MODEL } = await import('../fish.mjs');

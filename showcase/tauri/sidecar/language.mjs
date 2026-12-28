@@ -79,5 +79,7 @@ export const failedLine = (code, p, english) => (isArabic(code) && Object.hasOwn
 /** The same for a reply that couldn't be spoken: voiceProblemText's own `english`, or in Arabic. */
 export const voiceFailedLine = (code, what, name, english) => (!isArabic(code) ? english
   : what === 'key' ? `مفتاح ${name} لا يعمل، فالردود مكتوبة حاليًا.`
+  : what === 'scope' ? `مفتاح ${name} ليست له صلاحية النطق، فالردود مكتوبة حاليًا.`
+  : what === 'spend' ? `مفتاح ${name} وصل حد الإنفاق المحدد له، فالردود مكتوبة حاليًا.`
     : /rate limit/i.test(String(what)) ? `حد الاستخدام لصوت ${name} انتهى حاليًا، فالردود مكتوبة إلى أن يتجدد.`
       : `صوتي لا يعمل الآن، فالردود مكتوبة حاليًا.`);
