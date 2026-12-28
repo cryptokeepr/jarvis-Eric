@@ -55,6 +55,32 @@ export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {
   return { ok: true, credit: Number.isFinite(credit) ? credit : null, ...spend, status };
 }
 
+/** The voice id in what someone pasted: the id itself or a fish.audio link to it. null: neither. */
+export function fishVoiceId(text) {
+  const t = String(text ?? '').trim();
+  return t.match(/(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/i)?.[0].toLowerCase() ?? (/^[\w-]{8,64}$/.test(t) ? t : null);
+}
+
+/**
+ * May this key speak in this voice? Free: it reads the voice's page (GET /model/{id}, part of tts:write), nothing is
+ * spoken. Never throws. { ok: true, id, title } or { ok: false, reason: 'missing' | 'private' | 'unready' | 'key' |
+ * 'busy' | 'server' | 'network', status }.
+ */
+export async function fishVoiceInfo(key, id, { fetchImpl = fetch, timeout = 6000 } = {}) {
+  let status = null;
+  try {
+    const r = await fetchImpl(`${FISH_API}/model/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeout) });
+    status = r.status;
+    if (!r.ok) return { ok: false, reason: { 400: 'missing', 401: 'key', 403: 'private', 404: 'missing', 422: 'missing', 429: 'busy' }[status] ?? 'server', status };
+    const j = await r.json();
+    if (j.dmca_taken_down || (j.type && j.type !== 'tts')) return { ok: false, reason: 'missing', status };
+    if (j.state && j.state !== 'trained') return { ok: false, reason: 'unready', status };
+    return { ok: true, id, title: String(j.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) };
+  } catch {
+    return { ok: false, reason: status ? 'server' : 'network', status };
+  }
+}
+
 /**
  * One reply's voice. say() as many times as needed, then end(). abort() stops at once, silently.
  * onAudio(Uint8Array) gets PCM (whole 16-bit samples); onEnd() once after the last audio; onError(err) instead

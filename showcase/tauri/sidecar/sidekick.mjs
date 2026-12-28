@@ -46,7 +46,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { createSpeaker, BEATS, keyRefusedText, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, BEATS, keyRefusedText, voiceProblemText, voiceRefusedText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
@@ -54,7 +54,7 @@ import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, job
 import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } from './limits.mjs';
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
-import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
+import { DEFAULT_VOICE, FISH_CHOICES, fishVoiceId, fishVoiceInfo } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
@@ -157,6 +157,7 @@ const DEFAULTS = {
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
+  fishVoices: {}, // look → { id, title }, the Fish Audio voice they gave it by its ID (else the look's own)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
@@ -183,6 +184,9 @@ const LOOKS = [
   ['rita', 'Rita X', '84aadb575ed74e9aa44ba7ab8619d1a1'],
 ];
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
+// The Fish voice they picked for the look, if any.
+const fishPick = () => (typeof config.fishVoices?.[config.look]?.id === 'string' ? config.fishVoices[config.look] : null);
+const aimFishVoice = () => speech.setVoice(fishPick()?.id ?? lookVoice(), !!fishPick());
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
 const geminiVoice = () => config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
@@ -280,6 +284,7 @@ let voiceProblemAt = 0;
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
 const speech = createSpeaker({
+  voiceInfo: fishVoiceInfo,
   beatPhrases: beatsFor(replyLangId(), BEATS),
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
@@ -312,7 +317,7 @@ function aimSpeaker(id) {
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
-  else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
+  else { aimFishVoice(); speech.setModel(config.fishModel); }
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
@@ -2024,7 +2029,7 @@ function setLook(l) {
   config.look = l; saveConfig();
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
-  if (tts().id === 'fish') speech.setVoice(lookVoice());
+  if (tts().id === 'fish') aimFishVoice();
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
   else speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
@@ -2107,6 +2112,40 @@ function setGeminiVoice(v) {
   if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
 }
 
+// The Fish Audio voice for this look, by its ID: checked first (free), then kept. Nothing typed: back to the look's own.
+// The key is never touched. preview: hear it without keeping it (nothing typed: the voice it has now).
+let voiceAsk = 0; // only the newest Save or Preview has a say
+async function fishVoiceFromPanel(text, preview) {
+  const mine = ++voiceAsk, look = config.look, typed = text.trim();
+  if (tts().id !== 'fish') return;
+  if (preview && liveCall.open) return panelNote('End the live call first, then preview the voice.', true);
+  let v = null;
+  if (typed) {
+    const id = fishVoiceId(typed);
+    if (!id) return panelNote(voiceRefusedText('format'), true);
+    const [key] = await voiceKey('fish').catch(() => [null]);
+    if (!key) return panelNote('Add your Fish Audio key first.', true);
+    v = await fishVoiceInfo(key, id);
+    logLine('fish_voice', { ok: v.ok, reason: v.reason, status: v.status, preview });
+    if (mine !== voiceAsk || look !== config.look || tts().id !== 'fish') return;
+    if (!v.ok) return panelNote(voiceRefusedText(v.reason), true);
+  }
+  if (preview) {
+    if (busy) return panelNote("I'm in the middle of something. Preview it after.", true);
+    const s = speech.start({ as: v?.id ?? fishPick()?.id ?? lookVoice(), fail: (what, why) => panelNote(what === 'voice' ? voiceRefusedText(why) : voiceProblemText(what, 'Fish Audio'), true) });
+    if (!s) return panelNote('Add your Fish Audio key first.', true);
+    const line = appLine('voiceSample');
+    say(line, 'happy'); s.say(line); s.end();
+    return;
+  }
+  const { [look]: _, ...rest } = config.fishVoices ?? {};
+  config.fishVoices = v ? { ...rest, [look]: { id: v.id, title: v.title } } : rest; saveConfig();
+  aimFishVoice();
+  voiceProblemAt = 0; // a new voice's first failure is said straight away
+  menu();
+  panelNote(v ? `Voice saved: ${v.title || v.id}.` : `Back to ${lookName()}'s own voice.`);
+}
+
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
   if (!t) return;
@@ -2136,18 +2175,18 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
   await useTts(t.id, key);
   const a = await speech.check();
   if (!a.ok) {
-    await useTts(was);
+    await useTts(was); menu();
     return say(keyRefusedText(a.reason, t), 'concerned');
   }
   // Gemini's account check passes for keys it then won't speak with (a region it refuses, say): try a word first.
   const tried = t.id === 'gemini' ? await speech.probe() : { ok: true };
   if (!tried.ok && tried.status >= 400 && tried.status < 500 && tried.status !== 429) {
-    await useTts(was);
+    await useTts(was); menu();
     return say(`${t.name} took that key but won't speak with it: ${voiceWhy(tried.message)}.`, 'concerned');
   }
   try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; } catch (e) {
     console.error('voice key save', e.message);
-    await useTts(was);
+    await useTts(was); menu();
     const p = problem('key', e, { store: KEY_STORE });
     return say(p.text, 'concerned', p);
   }
@@ -2545,7 +2584,7 @@ function panelState() {
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
-    fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
+    fishVoice: fishPick(), fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
@@ -3212,6 +3251,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (!layaUrl(endpoint)) panelNote('That address won\'t do. Use http on this computer or your home network, https elsewhere.', true);
     else { setDecision({ laya: { ...config.decisionRouter?.laya, endpoint } }); panelNote('Laya address saved.'); }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'panel_fishvoice' && typeof m.id === 'string') fishVoiceFromPanel(m.id.slice(0, 300), m.preview === true).catch((e) => console.error('fish voice', e.message));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });

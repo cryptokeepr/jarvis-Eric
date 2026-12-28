@@ -828,6 +828,7 @@
     const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
+    const fishVoice = (preview = false) => send({ type: 'panel_fishvoice', id: (ui.fishVoice ?? state.fishVoice?.id ?? '').trim(), preview });
     return [
       group('Voice mode', 'How I talk with you.', null,
         picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
@@ -858,6 +859,17 @@
           picks('Voice model', state.geminiModels.map((c) => [c.id, c.name]), state.geminiModel, (x) => act(`geminimodel:${x}`), 'geminimodel',
             Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
           el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
+        ) : null,
+        tts === 'fish' && hasKey ? el('div', { className: 'reveal', 'data-anim': 'fish-voice' },
+          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+          el('div', { className: 'keyform' },
+            el('span', { className: 'px field' }, el('input', { id: 'fish-voice', type: 'text', value: ui.fishVoice ?? state.fishVoice?.id ?? '', 'aria-label': 'Fish Audio voice ID', placeholder: 'Voice ID or link from fish.audio', autocomplete: 'off', spellcheck: false, maxLength: 300,
+              on: { input: (e) => { ui.fishVoice = e.target.value; }, keydown: (e) => { if (e.key === 'Enter') { fishVoice(); e.target.blur(); } } } })),
+            btn('Preview', () => fishVoice(true), { k: 'preview:fish-voice' }),
+            btn('Save', () => fishVoice(), { k: 'save:fish-voice' })),
+          el('div', { className: 'setting' },
+            el('span', {}, state.fishVoice ? state.fishVoice.title || 'Your own pick' : `${state.name}'s own voice`, el('small', { textContent: 'Preview says one short line, billed to your Fish Audio account' })),
+            state.fishVoice ? el('span', { className: 'row-btns' }, link('Use default', () => { ui.fishVoice = null; send({ type: 'panel_fishvoice', id: '' }); }, { k: 'clear:fish-voice', aria: `Go back to ${state.name}'s own voice` })) : null),
         ) : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
@@ -1267,7 +1279,7 @@
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;
-    disarm(); ui.key = null; ui.rec = null; ui.laya = null;
+    disarm(); ui.key = null; ui.rec = null; ui.laya = null; ui.fishVoice = null;
     for (const t of TABS) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
@@ -1427,7 +1439,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
-      replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
+      replies: 'voice', fishKey: true, fishVoice: new URLSearchParams(location.search).has('fishvoice') ? { id: '0123456789abcdef0123456789abcdef', title: 'Someone calm' } : null, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),

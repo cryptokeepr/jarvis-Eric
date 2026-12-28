@@ -80,7 +80,7 @@ if (process.platform === 'darwin') {
       const n = await s.save(`${SECRET}-${kind}`);
       assert.deepEqual([n.text, n.bad], [keyRefusedText(reason, FISH), true], kind);
       assert.equal(kept(), undefined, `${kind}: not kept`);
-      assert.ok(!s.state().fishKey, kind);
+      await until(() => !s.state().fishKey, `${kind}: not shown as saved`);
     }
     const texts = ['key', 'scope', 'refused', 'busy', 'server', 'network'].map((r) => keyRefusedText(r, FISH));
     assert.equal(new Set(texts).size, texts.length, 'each its own words');

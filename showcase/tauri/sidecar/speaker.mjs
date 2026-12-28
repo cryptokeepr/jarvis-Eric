@@ -79,6 +79,7 @@ export const voiceWhy = (message) => String(message ?? '').replace(/^(Gemini|Fis
 export function voiceProblemText(what, name) {
   if (what === 'key') return `My ${name} key isn't working, so replies are text for now.`;
   if (what === 'scope') return `My ${name} key isn't allowed to speak, so replies are text for now.`;
+  if (what === 'voice') return `The voice you picked isn't available on ${name}, so replies are text for now. Pick another in Speaking.`;
   if (what === 'spend') return `My ${name} key reached its spending limit, so replies are text for now.`;
   const why = typeof what === 'string' ? voiceWhy(what) : '';
   return why ? `My voice isn't working right now: ${why}. Replies are text for now.` : "My voice isn't working right now, so replies are text for now.";
@@ -93,8 +94,17 @@ export const keyRefusedText = (reason, { name, site }) => ({
   server: `${name} is having trouble right now. Try again soon.`,
 }[reason] ?? `I couldn't reach ${name}. Check the connection and try again.`);
 
+// The same for a voice id (fish.mjs fishVoiceInfo, or 'format': not an id at all).
+export const voiceRefusedText = (reason) => ({
+  format: "That doesn't look like a voice ID. Copy it from the voice's page.",
+  missing: 'Fish Audio has no voice with that ID. Check it and retry.',
+  private: "Your Fish Audio key can't use that voice. It may be private.",
+  unready: "That voice isn't ready on Fish Audio yet. Try again later.",
+}[reason] ?? keyRefusedText(reason, { name: 'Fish Audio', site: 'fish.audio' }));
+
+// voiceInfo(key, voice): fish.mjs fishVoiceInfo, asked when a voice they picked won't speak (none: never asked).
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, voiceInfo = null, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
@@ -104,6 +114,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
   let spent = -Infinity; // when the service last said the allowance is used up: no beats are made for a while
   let silent = !beatPhrases.length; // no beats in the reply's language
+  let picked = false; // the voice is one they picked (setVoice), so it can be gone or not theirs to use
   let prewarmed = null; // Fish's socket opened ahead of a reply (prewarm), for the key, voice and model it was opened with
   // A random beat, not one of the last few: one that's already made if there is one, so it plays instantly.
   const shipped = () => bundled(voice, model);
@@ -297,12 +308,13 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     return w.v;
   }
 
-  /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
-  function start() {
+  /** A new reply's voice, its socket opening now. say(sentence) as they come, then end().
+   *  as: another voice for this one only (a preview); fail: told of its problem in place of onProblem. */
+  function start({ as = null, fail = onProblem } = {}) {
     if (localOn) return startLocal();
     if (!key) return null;
     stopAll();
-    const id = `s${++seq}`, said = [];
+    const id = `s${++seq}`, said = [], vo = as ?? voice;
     let ended = false, tries = 0, v = null, heard = false, done = false, beat = false, t0 = Date.now();
     // The face follows the voice: a sentence whose feeling differs from the last one's (speech.mjs cueFeel) is marked
     // with where it starts, in characters spoken so far (cues left out); the overlay times it by the audio played.
@@ -358,7 +370,13 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
             if (done) return;
-            if (!a.ok && (a.reason === 'key' || a.reason === 'scope')) { onProblem(a.reason); return finish(); }
+            if (!a.ok && (a.reason === 'key' || a.reason === 'scope')) { fail(a.reason); return finish(); }
+            // Or the voice: gone, or not this key's to use. Another model won't help that. Not asked for the app's own.
+            if (voiceInfo && P.id === 'fish' && tries === 1 && (as || picked)) {
+              const i = await voiceInfo(key, vo);
+              if (done) return;
+              if (!i.ok && ['missing', 'private', 'unready'].includes(i.reason)) { log('speech_voice', { reason: i.reason, status: i.status }); fail('voice', i.reason); return finish(); }
+            }
             if (tries < chain().length) {
               // Retry: the free tier when there's no credit, else the next model down (the free one again once at the bottom).
               const c = chain();
@@ -368,17 +386,17 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
               if (ended) v.end();
               return;
             }
-            onProblem(a.spend ? 'spend' : err.message);
+            fail(a.spend ? 'spend' : err.message);
           }
           finish();
         },
       };
       // The first try takes the socket opened ahead of the reply, if it's still the one this reply needs.
-      const warm = tries === 1 ? takePrewarm(m) : null;
+      const warm = tries === 1 && !as ? takePrewarm(m) : null;
       if (warm?.rebind(cbs)) v = warm;
-      else { warm?.abort?.(); v = new P.Voice({ key, voice, model: m, ...cbs }).open(); }
+      else { warm?.abort?.(); v = new P.Voice({ key, voice: vo, model: m, ...cbs }).open(); }
     };
-    log('speech_start', { id, model });
+    log('speech_start', { id, model, ...(as ? { preview: true } : {}) });
     connect(model);
     current = me;
     return me;
@@ -404,7 +422,8 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         v.say(text); v.end();
       });
     },
-    setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
+    // own: a voice they picked themselves, not one of the app's.
+    setVoice(v, own = false) { picked = !!(v && own); if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
     // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];

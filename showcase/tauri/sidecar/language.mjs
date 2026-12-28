@@ -55,6 +55,7 @@ const LINES = {
   voiceOn: [() => 'Voice is on. This is how I sound.', () => 'الصوت شغال. هذا صوتي.'],
   savedAnyway: [(why) => `${why} I did save what you asked me to remember, in your own words.`, (why) => `${why} لكن حفظت اللي طلبت مني أتذكره، بكلامك كما هو.`],
   notSaved: [(why) => `${why} What you asked me to remember was not saved either.`, (why) => `${why} واللي طلبت مني أتذكره ما انحفظ.`],
+  voiceSample: [() => 'Hi! This is how I sound. What are we doing today?', () => 'هلا! هذا صوتي. وش نسوي اليوم؟'],
   textOnly: [() => 'Text only from now on.', () => 'من الحين أرد بالكتابة فقط.'],
 };
 export const lineIn = (code, id, ...args) => LINES[id][isArabic(code) ? 1 : 0](...args);
@@ -80,6 +81,7 @@ export const failedLine = (code, p, english) => (isArabic(code) && Object.hasOwn
 export const voiceFailedLine = (code, what, name, english) => (!isArabic(code) ? english
   : what === 'key' ? `مفتاح ${name} لا يعمل، فالردود مكتوبة حاليًا.`
   : what === 'scope' ? `مفتاح ${name} ليست له صلاحية النطق، فالردود مكتوبة حاليًا.`
+  : what === 'voice' ? `الصوت الذي اخترته غير متاح في ${name}، فالردود مكتوبة حاليًا. اختر غيره من صفحة Speaking.`
   : what === 'spend' ? `مفتاح ${name} وصل حد الإنفاق المحدد له، فالردود مكتوبة حاليًا.`
     : /rate limit/i.test(String(what)) ? `حد الاستخدام لصوت ${name} انتهى حاليًا، فالردود مكتوبة إلى أن يتجدد.`
       : `صوتي لا يعمل الآن، فالردود مكتوبة حاليًا.`);
