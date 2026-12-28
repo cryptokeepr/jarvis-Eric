@@ -12,7 +12,7 @@ import { classicContext } from './requests.mjs';
 import { destination, isHome, namedProfile, searches, SITES, siteIn, siteOf, tabLines, tabQuestion, tabsFor, unclearSearch } from './tabs.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
-import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
+import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, barePoint, whichPlace, alsoAt, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, forgetFact, getCommitment, parseDue, parseRepeat, pickFacts, repeatLabel, updateCommitment } from './store.mjs';
@@ -151,6 +151,7 @@ const actionsOff = `File edits and commands are switched off. Tell the user to t
 // "hands": the bundled helper that captures one window or area and reads/controls other apps (hands/main.swift on
 // macOS, hands-win on Windows; same commands and JSON). A .mjs one (a test's fake) runs on this Node.
 const HANDS = process.env.JARVIS_HANDS || '';
+const SPOTS = !!HANDS && process.platform === 'darwin'; // hands/spot.swift: the words' own boxes, and every place they appear
 const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath, [HANDS, ...args], opts) : run(HANDS, args, opts));
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
@@ -501,7 +502,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     lastShot = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
     const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
     const dims = lastShot?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
-    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
+    // Where their mouse is, so "do you see what I'm pointing at" isn't answered with a guess.
+    const [px, py] = Array.isArray(res.pointer) && lastShot && !lastShot.unmapped ? [(res.pointer[0] - lastShot.origin[0]) / lastShot.sx, (res.pointer[1] - lastShot.origin[1]) / lastShot.sy].map(Math.round) : [];
+    const mouse = px >= 0 && py >= 0 && px <= lastShot.size[0] && py <= lastShot.size[1] ? ` Their mouse is at ${px}, ${py} in it (what it's on: under_mouse).` : '';
+    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.${mouse}` }, await imageBlock(file, 'image/jpeg')] };
   }
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward.
@@ -584,8 +588,33 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     signal?.addEventListener('abort', stop, { once: true });
     ink.waits.set(key, done);
   });
-  const clearScreenInk = (stop = false) => { parts.clearScreen(); for (const id of buttons.keys()) if (!parts.has(id)) buttons.delete(id); ui({ kind: 'agent', e: { type: 'ink_clear', screen: true, stop } }); };
-  const clearAllInk = () => { forgetInk(); ui({ kind: 'agent', e: { type: 'ink_clear' } }); };
+  // Words marked in a web page or PDF, and where they were: scrolled away from under their mark, the marks go.
+  let spots = [];
+  // watch: words beside a price or what the mouse was on, which are read off the picture and not found again as text.
+  const watchSpot = (res, find) => {
+    const w = res.watch ?? (find && res.match.web ? { text: String(find), bounds: res.match.bounds } : null);
+    if (w && res.window) spots.push({ win: res.window.id, ...w });
+  };
+  // The places just named to the model for words it must choose between (slow to read off the screen twice).
+  let named = null;
+  let others = []; // notes on where else a marked price stands, for the draw result
+  const pickNamed = async (spec, find, how) => {
+    const p = named?.spec === spec && named.find === String(find) && !how.near && Date.now() - named.at < 15_000 ? named.res.places[how.nth - 1] : null;
+    if (!p?.match || !p.watch) return null;
+    const res = { window: named.res.window, match: p.match, watch: p.watch };
+    return await movedFrom({ win: res.window.id, ...p.watch }) === false ? res : null;
+  };
+  const spotsMoved = async () => {
+    const s = spots[0];
+    return !!s && !!await movedFrom(s) && s === spots[0];
+  };
+  // Has the page moved under these words? null: can't tell.
+  const movedFrom = async (s) => {
+    const res = await hands('spot', JSON.stringify({ target: `window:${s.win}`, text: s.text, every: true })).catch(() => null);
+    return res && !(res.matches ?? []).some((m) => m.bounds.slice(0, 2).every((v, i) => Math.abs(v - s.bounds[i]) <= 8));
+  };
+  const clearScreenInk = (stop = false) => { spots = []; parts.clearScreen(); for (const id of buttons.keys()) if (!parts.has(id)) buttons.delete(id); ui({ kind: 'agent', e: { type: 'ink_clear', screen: true, stop } }); };
+  const clearAllInk = () => { spots = []; forgetInk(); ui({ kind: 'agent', e: { type: 'ink_clear' } }); };
   // Cancelled: what this request drew goes (#113); cards kept from before it (draw keep) stay.
   const cancelInk = () => {
     if (!parts.ids.some((p) => !ink.fresh.has(p) && !pinned.has(p))) return clearAllInk();
@@ -613,7 +642,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   };
   // The screen under the drawing changed: all of it fades (cards too), and the model is told nothing is there.
   function screenChanged(why) {
-    forgetInk(); ink.front = ''; ink.win = null; ink.page = ''; watchClicks(false);
+    spots = []; forgetInk(); ink.front = ''; ink.win = null; ink.page = ''; watchClicks(false);
     for (const t of ink.checks) clearTimeout(t);
     ink.checks = [];
     ui({ kind: 'agent', e: { type: 'ink_stale' } });
@@ -638,6 +667,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       if (!ink.page && page) ink.page = page;
       if (k && k !== ink.front) screenChanged('window');
       else if (page && page !== ink.page) screenChanged('page');
+      else if (await spotsMoved() && !ink.active) { clearScreenInk(true); onInkGone('scroll'); }
     }, 1500);
     ink.watch.unref?.();
   }
@@ -682,15 +712,27 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
   }
   // How each kind of place is found. retry: just after a click, when a menu or dialog may still be opening.
-  function lookups(spec, retry) {
+  const mouseOn = async () => {
+    const res = await hands('spot', JSON.stringify({ pointer: true }));
+    if (!res.match) throw new Error("There's nothing clear under their pointer. Ask them to rest it on the thing, or use its words.");
+    return res;
+  };
+  function lookups(spec, retry, mouse = null) {
     let live = null, shotOk = null, controls = null, fitQueue = null, wins = null;
     // The same words marked twice in a segment (a ring and a connect to it): one helper round trip.
     const seen = new Map();
     return {
-      text(find) {
-        const k = String(find).trim().toLowerCase();
-        if (!seen.has(k)) seen.set(k, this.findText(find));
+      text(find, how = {}) {
+        const k = JSON.stringify([String(find).trim().toLowerCase(), how.near, how.nth, how.any]);
+        if (!seen.has(k)) seen.set(k, this.findText(find, how));
         return seen.get(k);
+      },
+      // What the user's mouse is on.
+      async pointer() {
+        if (!SPOTS) throw new Error("What the mouse is on can't be told here; use the thing's words instead.");
+        const res = mouse ?? await mouseOn();
+        watchSpot(res);
+        return res.match;
       },
       // Text read off the screen: words inside paragraphs, text in images and canvases, single characters (case
       // matters). Exact boxes; [] when it isn't there (or without the helper).
@@ -699,9 +741,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         // The window the latest screenshot showed, when there's one from this request: the front app can change
         // between looking and drawing.
         const where = lastShot?.turn === turn && lastShot.win != null ? `window:${lastShot.win}` : spec;
+        if (SPOTS && String(find).trim().length > 1) {
+          const m = (await hands('spot', JSON.stringify({ target: where, text: String(find), every: true })).catch(() => null))?.matches;
+          if (m?.length) return m;
+        }
         return ocrFind(where, find);
       },
-      async findText(find) {
+      async findText(find, how = {}) {
         if (!HANDS) throw new Error('Finding words on screen needs the Jarvis app; take a screenshot and give x, y instead.');
         // Text read off the screen: one match, or where each of several is, so the right one can be picked with within.
         const readOne = async () => {
@@ -711,6 +757,25 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         };
         // One character: read the screen first (labels rarely hold one letter, and the case matters).
         if (String(find).trim().length === 1) { const o = await readOne(); if (o) return o; }
+        // macOS: the exact words wherever they are, and never a guess between two places (hands/spot.swift).
+        if (SPOTS) for (let k = 0; ; k++) {
+          const res = (how.nth && !k ? await pickNamed(spec, find, how) : null) ?? await hands('spot', JSON.stringify({ target: spec, text: String(find), ...how }));
+          if (res.match) { watchSpot(res, find); if (res.also?.length) others.push(alsoAt(find, res.also)); return res.match; }
+          if (res.places) named = { spec, find: String(find), at: Date.now(), res };
+          if (res.places) throw new Error(whichPlace(find, res));
+          if (res.error_near) throw new Error(`"${find}" is there (${res.count === 1 ? 'once' : `${res.count} times`}), but nothing near it reads "${how.near}". Use other words beside it, or leave near out to see its places.`);
+          if (res.error_nth) throw new Error(`"${find}" is in ${res.count} place${res.count === 1 ? '' : 's'} now, so there is no number ${how.nth}. Leave nth out to see them again.`);
+          if (res.gone) throw new Error(`"${find}" is on the page but couldn't be brought into view (it may be in a closed menu or section). Scroll or open that part first.`);
+          if (k < (retry ? 4 : 0)) { await new Promise((r) => setTimeout(r, 400)); continue; }
+          if (res.close) {
+            const m = await this.findText(res.close, how);
+            others.push(`Nothing reads "${find}" exactly; the closest is marked: "${res.close}". Call it that.`);
+            return m;
+          }
+          const o = await readOne();
+          if (o) return o;
+          throw new Error(`Nothing on screen reads "${String(find).replace(/"/g, "'")}". Use the exact words shown, or fewer of them; if you don't know them, take a screenshot first.`);
+        }
         for (let k = 0; ; k++) {
           // "front" searches every window of the front app; text is often in a window behind the frontmost one.
           const res = await hands('find-text', spec, find, 'scroll').catch((e) => (k < (retry ? 4 : 0) ? { matches: [] } : Promise.reject(e)));
@@ -813,15 +878,19 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       }
     }
   }
+  // opts.mouse: what the pointer is on, when it was just looked up (under_mouse).
   // opts.fade: seconds after it finishes that the drawing goes by itself (the welcome tour).
   async function draw(args, ctx, opts = {}) {
     const problems = checkDraw(args);
     if (problems.length) throw new Error(problems.join('\n'));
+    const guess = SPOTS && barePoint(args.beats);
+    if (guess) throw new Error(guess);
     // Labels on a picture the model hasn't seen would be guesses: it looks first (see_photo), then draws.
     const unseen = photos.unseen(args.beats);
     if (unseen) throw new Error(unseen);
     const t = String(args.target || 'front'), spec = t === 'front' ? 'front' : t === 'screen' ? 'screen' : `app:${t}`;
     const id = ctx.toolCallId, edits = args.edit ?? [], notes = [], said = [];
+    others = [];
     // speak() answers 'later' in a Live call: the lines aren't said as it draws but by her, after this result.
     let later = false;
     const voice = (line) => { const v = speak(line); if (v === 'later') later = true; return !!v; };
@@ -833,6 +902,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // the cards (the user asked to keep them up, #113).
     if (ink.turn !== turn && !edits.length && parts.ids.length) { if (args.keep) clearScreenInk(true); else clearAllInk(); }
     if (ink.turn !== turn) ink.fresh = new Set();
+    if (!parts.screenCount) spots = [];
     ink.turn = turn;
     for (const e of edits) if (e.do === 'erase') { parts.remove(e.part); lists.drop(e.part); } else if (e.do === 'clear') { parts.clear(); lists.clear(); pinned.clear(); }
     // One segment per beat: each is sent as soon as its places are found, so the first marks draw while the rest
@@ -854,7 +924,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         if (ctx?.signal?.aborted) return stopped();
         let seg;
         try {
-          if (!look || sg.after) look = lookups(spec, sg.after);
+          if (!look || sg.after) look = lookups(spec, sg.after, opts.mouse);
           seg = await resolveTargets(beats.slice(sg.from, sg.to), look);
           // Typing needs the original place (its words or id) to act on; resolveTargets keeps it.
           seg.forEach((b, j) => b.marks.forEach((m, n) => { if (m.at) m.at.src = beats[sg.from + j].marks[m.from ?? n]?.at; }));
@@ -899,6 +969,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     } finally { ink.active--; }
     if (windowBound()) { [ink.win, ink.page] = await Promise.all([frontWin(), frontPage()]); ink.front = ink.win?.key ?? ''; watchStale(); if (ink.win) watchClicks(true); }
     const list = describeParts(drawn);
+    notes.push(...new Set(others));
     if (shut.length) notes.push(args.deep ? `A deep explanation shows one card at a time, so each closed as the next came (${shut.join(', ')}); only the last is up now.` : `Only ${LIMITS.cardsShown} cards stay up at once, so the oldest closed as newer ones were drawn (${shut.join(', ')}).`);
     // The lines were already said (and captioned) as it drew. Said here, right before the reply is written, so the
     // reply doesn't say them again: models restated each step after a walkthrough even with the rule in the prompt.
@@ -1150,11 +1221,25 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         return `${go ? 'Several match, so I stayed where I was.\n' : ''}${tabLines(hits)}`;
       },
     }] : []),
+    ...(SPOTS ? [{
+      name: 'under_mouse',
+      description: `What ${userName}'s mouse is resting on right now, and a ring round it. Call it, and nothing else first, whenever they mean the thing their mouse, cursor or pointer is on, or say they're hovering or pointing at it: "mark what my mouse is on", "what am I pointing at?", "this one I'm hovering over", «حدد اللي عليه الماوس», «وش اللي تحت المؤشر», «أنا مأشر عليه». You can't see their mouse any other way: never say what it's on, or that you marked it, without this result. The result says what it is: then tell them, by name. mark: false to only find out, without the ring.`,
+      parameters: z.object({ mark: z.boolean().optional() }), executionMode: 'sequential', timeoutMs: 60_000,
+      // Looked up before anything is said: a line written with the call can't name what it hasn't found yet.
+      execute: async ({ mark = true }, ctx) => {
+        const res = await mouseOn(), words = String(res.match.text ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 200);
+        if (mark) await draw({ target: 'screen', beats: [{ say: '', marks: [{ kind: 'ring', at: { pointer: true } }] }] }, ctx, { mouse: res });
+        const what = words ? `"${words}" (${res.match.role || 'text'})` : 'something with no words of its own, like a picture or an icon; take a screenshot to see what it shows';
+        const said = (t) => `"${String(t).replace(/\s+/g, ' ').replace(/"/g, "'").trim()}"`;
+        const about = [res.kind && `It's a ${res.kind}`, res.about?.title && `the page is about ${said(res.about.title)}`, res.about?.by?.length && `beside it: ${res.about.by.map(said).join(', ')}`].filter(Boolean).join('; ');
+        return `Their mouse is on: ${what}.${about ? ` ${about[0].toUpperCase()}${about.slice(1)}.` : ''}${mark ? " It's ringed on their screen now." : ''} Tell them in one short sentence what it is and what it does or belongs to (the price of that product, the button that adds it to the cart), not only its words or number. If they ask what you marked or where it is, this is the answer; don't look again for that.`;
+      },
+    }] : []),
     {
       name: 'draw',
       description: `Draw on the user's screen while you talk. Your Jarvis turns into its cursor and draws with its tip, each beat's marks paced to its spoken line (also shown as a caption). One call holds a whole explanation or walkthrough.
 beats: [{say, marks, wait?}]. say: one short line, under 20 words, spoken and captioned while that beat's marks draw, so your reply after draw never repeats or rephrases it (no restating the steps). Keep 1 to 4 marks per beat, in the order you mention them.
-Places (at, to, tie), best first: {text: the exact words shown on screen} (exact bounds, scrolls to it; target 'screen' searches every app; also words inside paragraphs, text in images or canvases, and a single character, which matches case); add every: true to mark every place that text appears (each letter s, each mention of a word), one mark per place, and within: {x, y, w, h} (screenshot pixels, x, y the centre) to keep to one part of the screen (every s in one sentence); {id} from read_window, for controls without words; {x, y, w, h} pixels in your latest screenshot, for icons, shapes and areas without words: x, y is the thing's centre, and w, h its whole width and height; the box is then fitted to what's really drawn there, so a close guess is enough.
+Places (at, to, tie), best first: {text: the exact words shown on screen}, always for anything with words, also when you know its id or see it in a screenshot; for "the third video" or "the first comment", read that one's title or words and give those (kind: 'ring', at: {text: 'its title'}) (exact bounds, scrolls to it; target 'screen' searches every app; also words inside paragraphs, text in images or canvases, and a single character, which matches case). Words that may be on screen more than once (a title also in the list at the side, a button under every product): add near: other words beside the one they mean ({text: 'Add to cart', near: 'Desk Lamp'}). When the result says the words are in several places, take the one their words point to with nth, else ask them which and draw nothing yet. {pointer: true} is whatever their mouse is resting on: use it, never a guess, for "this", "the one I'm hovering over" or "what my mouse is on" (المؤشر، الماوس، hover); the result names what it was. Add every: true to mark every place that text appears (each letter s, each mention of a word), one mark per place, and within: {x, y, w, h} (screenshot pixels, x, y the centre) to keep to one part of the screen (every s in one sentence); {id} from read_window, for controls without words; {x, y, w, h} pixels in your latest screenshot, for icons, shapes and areas without words: x, y is the thing's centre, and w, h its whole width and height; the box is then fitted to what's really drawn there, so a close guess is enough.
 Which mark: one control they should click: target (with wait 'click' in a walkthrough); one thing to notice: ring (follows its shape; r sets the corner radius); a small spot or icon: point; a region or panel: frame; key words: underline (outdated ones: strike); right or wrong: check, cross; order of steps: num; a name beside something: label (text) or label on any mark; how two things relate: connect (at → to; flow: true runs moving dots along it, for something that travels or keeps happening); an odd-shaped group: trace (points); scroll here: scroll (dir); one thing above all else: spotlight (sparingly); something to hover: hover with wait 'hover'; big words: write (text, size).
 Walkthroughs ("how do I…"): one beat per step, each a target on that step's control with label and wait 'click'; the next step is found after they click, on the screen as it is then.
 Explanations that a picture makes clearer go on cards beside the window (tie connects a card to what it explains; every card can take a title, and card_size: small for an aside, large for something to read closely (a dense table, a detailed graph or diagram), full to fill the screen for something to study; normal by default. They can still resize it or make it full screen themselves): card (heading, text, items, sources), note (text, tone), list (title, items): a checklist; the user can tick items off, add items and edit them on the card, and what they changed reaches you with their next message (to-dos they want kept and reminded of go in remember_commitment instead), mindmap (title: the topic; branches [{text, items: up to 6 short points, tone}], 2 to 8) for a topic and its parts at a glance (the user clicks a branch to open its points), clip (title, text), sources ([{name, url}]), legend (keys [{tone, text}]).

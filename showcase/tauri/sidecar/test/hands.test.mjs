@@ -21,6 +21,7 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
     { ev: 'borrow' }, { ev: 'step', i: 2, do: 'type', label: '', text: 'my secret words', bounds: [300, 400, 200, 30] }, { ev: 'return' }]) console.error('@' + JSON.stringify(d));
   console.error('not progress');
 }
+if (a[0] === 'spot') { const s = JSON.parse(a[1]); o = s.text === 'Cloud Code' ? { ok: true, window: win, close: 'Claude Code' } : s.pointer ? { ok: true, window: win, kind: 'price', about: { title: 'Desk Lamp', by: ['List price'] }, match: { text: 'Add to cart', role: 'button', web: false, bounds: [100, 100, 80, 24] } } : s.text === '74.75' ? { ok: true, window: win, matches: [{ bounds: [100, 100, 80, 24] }], match: { text: '74.75', role: 'statictext', web: true, bounds: [100, 100, 80, 24] }, also: [{ nth: 1, where: 'middle left', around: 'Free returns' }] } : s.text === '108.98' ? { ok: true, window: win, count: 2, places: [10, 300].map((x, i) => ({ where: 'top', around: 'P' + i, match: { text: '108.98', role: 'statictext', web: true, bounds: [x, 100, 80, 24] }, watch: { text: 'Free returns ' + i, bounds: [x, 140, 90, 16] } })) } : /^Free returns/.test(s.text) ? { ok: true, window: win, matches: [{ bounds: [s.text.endsWith('1') ? 300 : 10, 140, 90, 16] }] } : s.text === 'Twice' && !s.nth ? { ok: true, window: win, count: 2, places: [{ where: 'top left', around: 'Desk Lamp' }, { where: 'middle right', around: 'Next video' }] } : { ok: true, window: win, match: { text: s.text, role: 'button', web: false, bounds: [100, 100, 80, 24] } }; }
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
 if (a[0] === 'ui') o = { ok: true, window: win, ...(win.pdf ? { pdf: win.pdf } : {}), controls: win.controls ?? (win.url ? [{ id: 1, role: 'search field', label: 'بحث' }] : []), texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
@@ -168,7 +169,7 @@ assert.match(opened, /no app called "NoSuchAppJarvisTest"/, 'treated as a link o
     ui: (m) => {
       if (m.e?.type?.startsWith('ink_')) other.push(m.e);
       if (m.e?.type !== 'draw') return;
-      sent.push({ ...m.e, lookups: calls().filter((c) => c[0] === 'find-text').map((c) => c[2]) });
+      sent.push({ ...m.e, lookups: calls().flatMap((c) => (c[0] === 'find-text' ? [c[2]] : c[0] === 'spot' ? [JSON.parse(c[1]).text] : [])) });
       setImmediate(() => {
         made.ink.started(m.e.id, m.e.seg);
         const last = m.e.beats.at(-1);
@@ -191,6 +192,38 @@ assert.match(opened, /no app called "NoSuchAppJarvisTest"/, 'treated as a link o
   assert.match(res, /Drew p1 target “Format”, p2 target “High”\..*Beat 1: Test clicked\..*Beat 2: Test clicked\./);
   // Regression: after a walkthrough the reply said each step again. The result quotes what was already said, last.
   assert.match(res, /Already said out loud as it drew: "Open Format first\." "Then pick High\." Don't repeat or rephrase any of that in your reply/);
+  // macOS: words in several places are never guessed between; the result says where each is, and nth or near picks one.
+  if (process.platform === 'darwin') {
+    sent.length = 0;
+    const twice = (more) => draw.execute({ beats: [{ say: 'Here.', marks: [{ kind: 'ring', at: { text: 'Twice', ...more } }] }] }, { toolCallId: 'd1b' });
+    await assert.rejects(twice({}), /"Twice" is in 2 places.*1\. top left, by "Desk Lamp"; 2\. middle right, by "Next video".*ASK them which/);
+    assert.equal(sent.length, 0, 'nothing drawn until it is known which');
+    await twice({ nth: 2 });
+    const asked = calls().filter((c) => c[0] === 'spot').map((c) => JSON.parse(c[1])).at(-1);
+    assert.deepEqual([asked.text, asked.nth], ['Twice', 2]);
+    await draw.execute({ edit: [{ do: 'erase', part: 'p3' }] }, { toolCallId: 'd1c' });
+    // Heard a little wrong: the words on screen spelled almost like it are marked, and the result says so.
+    assert.match(await draw.execute({ beats: [{ say: 'Here.', marks: [{ kind: 'ring', at: { text: 'Cloud Code' } }] }] }, { toolCallId: 'd1j' }), /Drew p\d+ ring “Claude Code”.*closest is marked: "Claude Code"/);
+    // What the mouse is on has a tool of its own: it says what, and rings it.
+    const mouse = made.tools.find((t) => t.name === 'under_mouse');
+    assert.match(await mouse.execute({ mark: false }, { toolCallId: 'd1h' }), /mouse is on: "Add to cart" \(button\)/);
+    sent.length = 0;
+fs.writeFileSync(log, ''); spoken.length = 0;
+    const under = await mouse.execute({}, { toolCallId: 'd1i' });
+    assert.match(under, /mouse is on: "Add to cart" \(button\)\. It's a price; the page is about "Desk Lamp"; beside it: "List price"\. It's ringed on their screen now\. Tell them/);
+    assert.doesNotMatch(under, /word for word|Already said/, 'nothing written before it was found is said instead');
+    assert.equal(calls().filter((c) => c[0] === 'spot' && JSON.parse(c[1]).pointer).length, 1, 'looked up once, so the ring and the words agree');
+    assert.deepEqual(sent.flatMap((e) => e.beats[0].marks[0].at.rect), [100, 100, 80, 24]);
+    // A price shown again at the side: the main one is marked at once, and the result says where the other is.
+    assert.match(await draw.execute({ beats: [{ say: 'Here.', marks: [{ kind: 'ring', at: { text: '74.75' } }] }] }, { toolCallId: 'd1g' }), /"74\.75" shows 2 times; the one under the page's title is marked\. The other: middle left, by "Free returns" \(nth: 1\)/);
+    // A price read off the screen: picking one of the places just named doesn't read the screen again.
+    const price = (more) => draw.execute({ beats: [{ say: 'Here.', marks: [{ kind: 'ring', at: { text: '108.98', ...more } }] }] }, { toolCallId: 'd1e' });
+    await assert.rejects(price({}), /"108\.98" is in 2 places/);
+    fs.writeFileSync(log, '');
+    await price({ nth: 2 });
+    assert.ok(!calls().some((c) => c[0] === 'spot' && JSON.parse(c[1]).text === '108.98'), 'the place named a moment ago is used');
+    await draw.execute({ edit: [{ do: 'erase', part: 'p4' }, { do: 'erase', part: 'p5' }, { do: 'erase', part: 'p6' }, { do: 'erase', part: 'p7' }] }, { toolCallId: 'd1f' });
+  }
   // An explanation without waits: each beat goes out as soon as its own places are found (the first marks draw while
   // the rest are looked up), all spoken in order, and the same words are looked up once.
   sent.length = 0; spoken.length = 0; fs.writeFileSync(log, '');
@@ -200,7 +233,7 @@ assert.match(opened, /no app called "NoSuchAppJarvisTest"/, 'treated as a link o
   assert.deepEqual(sent[0].lookups, ['A', 'B'], 'beat 1 is sent before beats 2 and 3 are looked up, and "A" is looked up once');
   assert.deepEqual(spoken, ['One.', 'Two.', 'Three.']);
   // Edits name what's there; unknown parts are refused with the list.
-  await assert.rejects(draw.execute({ edit: [{ do: 'recolor', part: 'p9', tone: 'red' }] }, { toolCallId: 'd2' }), /no p9 on screen now \(there is: p1 target “Format”, p2 target “High”, p3 ring “A”/);
+  await assert.rejects(draw.execute({ edit: [{ do: 'recolor', part: 'p99', tone: 'red' }] }, { toolCallId: 'd2' }), /no p99 on screen now \(there is: p1 target “Format”, p2 target “High”, p\d ring “A”/);
   assert.match(await draw.execute({ edit: [{ do: 'recolor', part: 'p1', tone: 'red' }] }, { toolCallId: 'd3' }), /Edited the drawing/);
   // A drawing in a later request replaces the old one, cards and all; an edit in a later request keeps it.
   made.nextTurn();

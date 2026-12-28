@@ -1,6 +1,6 @@
 // The draw tool's schema, places, parts, SMILES and picture fetching. Run: npm test
 import assert from 'node:assert/strict';
-import { DrawArgs, LIMITS, checkDraw, createParts, describeParts, faviconFor, fitWindow, parseSmiles, photoFor, resolveTargets, shapeRadius, windowSized } from '../draw.mjs';
+import { DrawArgs, barePoint, LIMITS, checkDraw, createParts, describeParts, faviconFor, fitWindow, parseSmiles, photoFor, resolveTargets, shapeRadius, windowSized } from '../draw.mjs';
 
 // ---- schema and limits
 const ok = (a) => DrawArgs.safeParse(a).success;
@@ -53,6 +53,17 @@ console.log('shape radius tests: passed');
     { kind: 'molecule', smiles: 'CCO' },
     { kind: 'note', text: 'remember' },
   ], wait: 'click' }];
+  // Regression (Live, 2026-12-27): the place written on the mark itself was refused six times over.
+  const tidy = (m) => DrawArgs.parse({ beats: [{ say: 'x', marks: [m] }] }).beats[0].marks[0];
+  assert.deepEqual(tidy({ kind: 'ring', text: 'A title', label: 'Video' }), { kind: 'ring', at: { text: 'A title' }, label: 'Video' });
+  assert.deepEqual(tidy({ type: 'ring', x: 5, y: 6, tone: 'accent' }), { kind: 'ring', at: { x: 5, y: 6 }, tone: 'accent' });
+  assert.deepEqual(tidy({ kind: 'ring', at: { text: 'Add' }, near: 'Lamp' }), { kind: 'ring', at: { text: 'Add', near: 'Lamp' } });
+  assert.deepEqual(tidy({ kind: 'label', text: 'Mine', at: { text: 'Save' } }), { kind: 'label', text: 'Mine', at: { text: 'Save' } }, 'a mark with words of its own keeps them');
+  assert.deepEqual(tidy({ kind: 'ring', pointer: true }), { kind: 'ring', at: { pointer: true } });
+  const [pb] = await resolveTargets([{ say: 'x', marks: [{ kind: 'ring', at: { pointer: true } }] }], { pointer: async () => ({ text: 'SAR 74.75', role: 'text', bounds: [815, 769, 73, 25] }) });
+  assert.deepEqual([pb.marks[0].at.rect, pb.marks[0].at.name], [[815, 769, 73, 25], 'SAR 74.75'], 'what the mouse is on');
+  assert.match(barePoint([{ marks: [{ kind: 'ring', at: { x: 5, y: 6 } }] }]), /give at: \{text/);
+  assert.equal(barePoint([{ marks: [{ kind: 'ring', at: { x: 5, y: 6, w: 9, h: 9 } }, { kind: 'point', at: { x: 1, y: 2 } }, { kind: 'ring', at: { text: 'a' } }] }]), null);
   const [b] = await resolveTargets(beats, look);
   assert.equal(b.wait, 'click');
   assert.deepEqual(b.marks[0].at, { rect: [100, 200, 80, 24], r: 12, role: 'button', name: 'Format' }, 'text: exact bounds, pill');

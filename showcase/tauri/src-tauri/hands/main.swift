@@ -364,7 +364,7 @@ func inDialog(_ e: AXUIElement) -> Bool {
     return false
 }
 
-func findTextEls(_ app: AXUIElement, _ w: Win, _ query: String, hidden: Bool = false, limit: Int = 8) -> [(AXUIElement, [String: Any])] {
+func findTextEls(_ app: AXUIElement, _ w: Win, _ query: String, hidden: Bool = false, limit: Int = 8, pages: Bool = true) -> [(AXUIElement, [String: Any])] {
     guard let root = axWindow(app, w) else { return [] }
     let q = textFold(query.trimmingCharacters(in: .whitespacesAndNewlines))
     guard !q.isEmpty else { return [] }
@@ -387,7 +387,7 @@ func findTextEls(_ app: AXUIElement, _ w: Win, _ query: String, hidden: Bool = f
             hits.append((TextRank(score: score, dialog: dialog, web: inWebPage(el), area: f.width * f.height), f, (el, ["text": String(t.prefix(80)), "match": ["exact", "word", "partial"][score], "role": ROLE_NAME[role] ?? role.replacingOccurrences(of: "AX", with: "").lowercased(),
                                                      "bounds": [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)]])))
         }
-        if depth < 60, let kids = a[4] as? [AXUIElement] {
+        if depth < 60, pages || strOf(a[7]) != "AXWebArea", let kids = a[4] as? [AXUIElement] {
             for k in kids.reversed() { stack.append((k, depth + 1, dialog)) }
         }
     }
@@ -964,8 +964,12 @@ func pixelsOf(_ win: Win?) -> (CGImage, CGRect)? {
 
 /// Text read off a window (or the main display), with the exact box of each match: words anywhere, inside
 /// paragraphs, images and canvases too, and single characters (case-sensitive). Top to bottom.
-func ocrFind(_ win: Win?, _ needle: String, all: Bool) -> [[String: Any]] {
-    guard let (img, area) = pixelsOf(win), !area.isEmpty else { return [] }
+func ocrFind(_ win: Win?, _ needle: String, all: Bool, exact: Bool = true, only: CGRect? = nil) -> [[String: Any]] {
+    guard var (img, area) = pixelsOf(win), !area.isEmpty else { return [] }
+    if let part = only?.intersection(area).integral, !part.isEmpty { // just this part of it
+        let k = CGFloat(img.width) / area.width
+        if let c = img.cropping(to: CGRect(x: (part.minX - area.minX) * k, y: (part.minY - area.minY) * k, width: part.width * k, height: part.height * k)) { img = c; area = part }
+    }
     // .fast: about 0.05 s for a whole Retina window, with a box per character. (.accurate took ~30 s there and only
     // gives word-sized boxes for part of a word.)
     let req = VNRecognizeTextRequest()
@@ -998,6 +1002,8 @@ func ocrFind(_ win: Win?, _ needle: String, all: Bool) -> [[String: Any]] {
         }
         }
     }
+    // Arabic and other scripts, a line the fast reading got wrong, or words that run on to the next line.
+    if found.isEmpty, !single, exact { found = linesFind(readLines(img, exact: true, scale: CGFloat(img.width) / area.width), q, area: area) }
     found.sort { abs($0.0.minY - $1.0.minY) > 4 ? $0.0.minY < $1.0.minY : $0.0.minX < $1.0.minX }
     return (all ? found : Array(found.prefix(1))).map { r, s in
         ["text": s, "role": "text", "bounds": [r.minX, r.minY, r.width, r.height].map { ($0 * 10).rounded() / 10 }]
@@ -1834,6 +1840,22 @@ case "--self-test":
     check("a page moved when many pixels changed, not for a blinking cursor", { let a = [UInt8](repeating: 255, count: 1000); var b = a; b[5] = 0; return !pixelsMoved(a, b) && pixelsMoved(a, a.map { _ in 0 }) }())
     check("a scroll amount is steps when small and points when big", paneDistance(2, height: 600) == 240 && paneDistance(300, height: 600) == 300 && paneDistance(nil, height: 600) == 510)
     check("only Gmail's own address is taken for a mail page", isMailPage("https://mail.google.com/mail/u/0/#inbox") && !isMailPage("https://example.com/?u=mail.google.com") && !isMailPage("https://mail.google.com.example.com/"))
+    let across = { (p: [String], q: String) in placesAcross(p, q).map { $0.map { "\($0.piece):\($0.range.location)+\($0.range.length)" } } }
+    check("words are found inside a paragraph, each time, whole words only", across(["Buy apples, buy pineapples, buy apples"], "buy apples") == [["0:0+10"], ["0:28+10"]])
+    check("words cut up by a link are found across the pieces", across(["Summer ", "Sale", " starts"], "summer sale starts") == [["0:0+6", "1:0+4", "2:1+6"]])
+    check("quote marks, dots, vowel signs and alef spellings don't count", !across(["“He’s here…”"], "\"He's here...\"").isEmpty && !across(["إدارةُ المشاريع"], "ادارة المشاريع").isEmpty)
+    check("Arabic a PDF gives back to front is found, a different word isn't", mixedPlaces(["الفصل يناثلا يف إدارة", "عيراشملا ةثيدحلا"], "الفصل الثاني في إدارة المشاريع الحديثة").count == 1 && mixedPlaces(["ةصلاخلا"], "الخلاصة").count == 1 && mixedPlaces(["الفصل الثالث"], "الفصل الثاني").isEmpty)
+    check("a price read together with the discount beside it is noticed", stuckTo("10898", "-%10898 27 ريال") && stuckTo("10898", "-1089827 يال") && !stuckTo("10898", "108.98 ريال") && !stuckTo("27", "1089827"))
+    check("a discount is one however its signs are turned", ["27%", "-27%", "%27-", "\u{200E}-27\u{00A0}%", "٪27"].allSatisfy { numberAsked($0) == "27%" } && numberAsked("20% off") == nil && numberAsked("27") == "27" && stuckTo("27%", "-1089827% ريال") && !stuckTo("27%", "1089827 ريال") && !stuckTo("27%", "-27%"))
+    let lines = ["Send this to Claude Code, then wait.", "A clean prompt for Claude Code", "Page 10 of 12"]
+    check("words heard a little wrong are the ones on screen", closest("Cloud Code", in: lines) == "Claude Code" && closest("Page 11 of 12", in: lines) == nil && closest("Something else", in: lines) == nil && closest("Settings", in: ["Meetings"]) == nil && closest("clear prompt", in: ["clean prompt", "cleat prompt"]) == nil)
+    let priced = priceIn("\u{200F}108.98 ريال مع توفير بنسبة 27")
+    check("a price inside longer words is told from them", priced?.digits == "10898" && priced?.words.contains(String(foldAll("توفير"))) == true && priceIn("SAR 74.75")?.digits == nil && priceIn("Chapter 12 of the book")?.digits == nil && priceIn("Save $20.50 today")?.digits == "2050")
+    check("a line is cut at its wide gaps only", inkParts([false, true, true, false, true, false, false, false, true], gap: 3) == [1 ..< 5, 8 ..< 9] && inkParts([false, false], gap: 3).isEmpty)
+    check("a price is one number however it's cut up", numbersIn("-23% SAR74 75 (8,717)").map { $0.digits } == ["23", "7475", "8717"] && numberAsked("\u{200F}108.98 ريال") == "10898" && numberAsked("$1,250") == "1250" && numberAsked("SAR 74.75") == "7475" && numberAsked("1.8B views") == nil && numberAsked("12 تعليق") == nil && numberAsked("Chapter 9") == nil && numberAsked("Page 9 line 30") == nil)
+    let page = CGRect(x: 0, y: 0, width: 800, height: 600), title = CGRect(x: 10, y: 100, width: 200, height: 60)
+    check("a title cut short is marked where it shows; one scrolled away isn't", inView(title, shown: CGRect(x: 10, y: 100, width: 200, height: 40), view: page)?.height == 43 && inView(title, shown: CGRect(x: 10, y: 600, width: 200, height: 0), view: page) == nil)
+    check("a button belongs with the words above it, not beside it", apart(CGRect(x: 0, y: 0, width: 100, height: 20), CGRect(x: 0, y: 60, width: 80, height: 20)) < apart(CGRect(x: 130, y: 50, width: 100, height: 20), CGRect(x: 0, y: 60, width: 80, height: 20)))
     exit(bad == 0 ? 0 : 1)
 
 case "trusted":
@@ -1923,6 +1945,7 @@ case "capture":
     guard let w = resolve(target) else { fail("No matching window is open\(target.hasPrefix("app:") ? " for \(target.dropFirst(4))" : "").") }
     guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]) == 0 else { fail("Window capture failed. Jarvis may need Screen Recording permission.") }
     var o: [String: Any] = ["ok": true, "file": file, "window": winInfo(w)]
+    if let p = CGEvent(source: nil)?.location { o["pointer"] = [Int(p.x), Int(p.y)] }
     if let px = shrink() {
         o["pixels"] = px
         if let r = shotArea(w, windows(), px) { o["area"] = [Int(r.minX), Int(r.minY), Int(r.width), Int(r.height)] }
@@ -2032,6 +2055,12 @@ case "ocr-find":
     let ocrWin: Win? = args[1] == "screen" ? nil : resolve(args[1])
     if args[1] != "screen" && ocrWin == nil { fail("No matching window is open.") }
     out(["ok": true, "matches": ocrFind(ocrWin, args[2], all: args.count >= 4 && args[3] == "all")])
+
+case "spot":
+    // spot '{"target","text","near"?,"nth"?,...}': where words are, to mark them (spot.swift).
+    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
+    guard args.count >= 2, let sd = args[1].data(using: .utf8), let so = (try? JSONSerialization.jsonObject(with: sd)) as? [String: Any] else { fail("usage: spot '{\"target\":\"front\",\"text\":\"...\"}'") }
+    out(runSpot(so))
 
 case "find-text":
     // Looks through every window of the app ("app:X"), or every window on screen ("screen"), front to back,

@@ -26,8 +26,8 @@ const num = z.number();
 const pair = z.array(num).length(2);
 const triple = z.array(num).length(3);
 const Target = z.object({
-  text: z.string().min(1).max(80).optional(), every: z.boolean().optional(), within: z.object({ x: num, y: num, w: num, h: num }).optional(),
-  id: z.number().int().optional(),
+  text: z.string().min(1).max(200).optional(), near: z.string().min(1).max(120).optional(), nth: z.number().int().min(1).max(60).optional(), every: z.boolean().optional(), within: z.object({ x: num, y: num, w: num, h: num }).optional(),
+  id: z.number().int().optional(), pointer: z.boolean().optional(),
   x: num.optional(), y: num.optional(), w: num.optional(), h: num.optional(),
 });
 const Mark = z.object({
@@ -80,8 +80,21 @@ const Mark = z.object({
 const BEAT_KEYS = new Set(['say', 'marks', 'wait']), CALL_KEYS = new Set(['target', 'beats', 'edit', 'deep', 'keep']);
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const loose = (o, keep) => Object.fromEntries(Object.entries(o).filter(([k]) => !keep.has(k)));
-function tidyMark(m) {
-  if (!isObj(m)) return m;
+// Marks round something on screen: they hold no words of their own, so words on one are the words it goes round.
+const ROUND = new Set(['point', 'target', 'hover', 'ring', 'frame', 'underline', 'strike', 'check', 'cross', 'num', 'spotlight', 'highlight', 'circle', 'rect']);
+const PLACE_KEYS = ['id', 'pointer', 'x', 'y', 'w', 'h', 'near', 'nth', 'every', 'within'];
+/** Its place written on the mark instead of in at (Gemini Live sent {kind: 'ring', text} six times over). */
+function placeMark(m) {
+  if (!ROUND.has(m.kind) || (m.at != null && !isObj(m.at))) return m;
+  const stray = PLACE_KEYS.filter((k) => m[k] != null && m.at?.[k] == null), words = !hasAt(m.at) && typeof m.text === 'string' && m.text.trim();
+  if (!stray.length && !words) return m;
+  const at = { ...Object.fromEntries(stray.map((k) => [k, m[k]])), ...(words ? { text: m.text.trim().slice(0, 200) } : {}), ...m.at };
+  const rest = Object.fromEntries(Object.entries(m).filter(([k]) => !stray.includes(k) && !(words && k === 'text')));
+  return { ...rest, at };
+}
+function tidyMark(raw) {
+  if (!isObj(raw)) return raw;
+  const m = placeMark(raw.kind == null && KINDS.includes(raw.type) ? { ...raw, kind: raw.type } : raw);
   if (m.kind === 'button' && !m.text && typeof m.label === 'string') return { ...m, text: m.label };
   if (m.kind === 'card' && !m.text && !m.heading && typeof m.title === 'string') return { ...m, heading: m.title };
   return m;
@@ -115,7 +128,7 @@ export const DrawArgs = z.preprocess(tidyDraw, z.object({
   keep: z.boolean().optional(),
 }));
 
-const hasAt = (t) => !!t && (t.text != null || t.id != null || (t.x != null && t.y != null));
+const hasAt = (t) => !!t && (t.text != null || t.id != null || t.pointer === true || (t.x != null && t.y != null));
 /** Everything wrong with a draw call that the schema can't say, as lines for the model; [] when it's fine. */
 export function checkDraw(args) {
   const out = [], beats = args.beats ?? [], edits = args.edit ?? [];
@@ -281,12 +294,39 @@ export function fitWindow(rect, windows) {
   return best ? [...best] : null;
 }
 
+/** A mark round a bare point guessed from a screenshot: it landed on the wrong video. Its words find it exactly. */
+export function barePoint(beats) {
+  for (const [i, b] of (beats ?? []).entries()) for (const [j, m] of b.marks.entries()) {
+    const a = m.at;
+    if (ROUND.has(m.kind) && m.kind !== 'point' && a && !a.pointer && a.text == null && a.id == null && a.x != null && !(a.w > 0 && a.h > 0)) {
+      return `beat ${i + 1} mark ${j + 1} (${m.kind}): x, y alone is a guess that often lands on the thing beside it. Read the words on the thing you mean in the screenshot (a video's title, a product's name) and give at: {text: those words}. Only if it has no words at all, give x, y with w, h.`;
+    }
+  }
+  return null;
+}
+
+/** What to tell the model when the words are in several places: where each is and what's beside it, so it can pick the
+ *  one the user meant, or ask them. */
+export function whichPlace(find, { places = [], count = places.length } = {}) {
+  const q = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+  return `"${q(find)}" is in ${count} places, so nothing was drawn: ${places.map((p, i) => `${i + 1}. ${p.where}${p.around ? `, by "${q(p.around)}"` : ''}`).join('; ')}${count > places.length ? '; …' : ''}. ASK them which one now, in a few words that name these places, and draw nothing until they answer. Only when what they said already tells which ("the last one", what it's beside), draw it at once. Either way, draw with its number from this list: at: {text: "${q(find)}", nth: that number} (x, y don't choose between them). Never pick the first one yourself.`;
+}
+
+/** What to tell the model when a price stands more than once and the main one was marked: where the others are. */
+export function alsoAt(find, also) {
+  const q = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+  return `"${q(find)}" shows ${also.length + 1} times; the one under the page's title is marked. The other${also.length > 1 ? 's' : ''}: ${also.map((p) => `${p.where}${p.around ? `, by "${q(p.around)}"` : ''} (nth: ${p.nth})`).join('; ')}. Right as it is, unless they asked for another.`;
+}
+
 /** One place → { rect: [x, y, w, h] in global screen points, r, role, name }. look: { text(find), id(n), pixel(x, y), refine?(rect), snap?(rect), windows?() }. */
 export async function resolveTarget(t, look, r) {
   let rect, role = '', name = '', live;
-  if (t.text != null) {
-    const m = await look.text(t.text);
-    rect = m.bounds; role = m.role ?? 'text'; name = m.text;
+  if (t.pointer) {
+    const m = await look.pointer();
+    rect = m.bounds; role = m.role || 'text'; name = String(m.text || 'what the pointer is on').slice(0, 60);
+  } else if (t.text != null) {
+    const m = await look.text(t.text, { near: t.near, nth: t.nth, any: t.any });
+    rect = m.bounds; role = m.role ?? 'text'; name = String(m.text ?? '').length > 60 ? t.text : m.text;
   } else if (t.id != null) {
     const c = await look.id(t.id);
     rect = c.bounds; role = c.role ?? ''; name = c.label || c.role || '';
@@ -303,7 +343,7 @@ export async function resolveTarget(t, look, r) {
       // pixels off. Models' pixel guesses are often a letter or a few points out.
       else rect = (await look.refine?.(rect)) ?? (await look.snap?.(rect)) ?? rect;
     } else { const a = await look.pixel(t.x, t.y), g = [a[0] - 14, a[1] - 14, 28, 28]; rect = (await look.refine?.(g)) ?? g; }
-  } else throw new Error('Give a place: text shown on screen, an id from read_window, or x and y from a screenshot.');
+  } else throw new Error('Give a place: text shown on screen, pointer: true for what their mouse is on, an id from read_window, or x and y from a screenshot.');
   rect = rect.map((v) => Math.round(v));
   return { rect, r: shapeRadius(rect[2], rect[3], role, r), role, name, ...(live != null ? { live } : {}) };
 }
@@ -331,7 +371,7 @@ export async function resolveTargets(beats, look) {
         }
         // from: which of the beat's marks it was made from (every can turn one into several).
         const o = { ...m, from: j };
-        if (m.at && hasAt(m.at)) o.at = await resolveTarget(m.at, look, m.r);
+        if (m.at && hasAt(m.at)) o.at = await resolveTarget(m.kind === 'type' ? { ...m.at, any: true } : m.at, look, m.r);
         if (m.to && hasAt(m.to)) o.to = await resolveTarget(m.to, look);
         if (m.tie && hasAt(m.tie)) o.tie = await resolveTarget(m.tie, look);
         if (PATHS.has(m.kind) && m.points?.length >= 2) o.points = await Promise.all(m.points.map(([x, y]) => look.pixel(x, y)));
