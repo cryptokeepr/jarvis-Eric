@@ -67,6 +67,9 @@ export const speechRequest = (text, { voice = GEMINI_DEFAULT_VOICE, model = GEMI
   stream: true,
 });
 
+/** Which allowance a 429 ran out of, for the log: Google's own names for it ("…PerDay…", "…PerMinute…") and the wait. */
+export const quotaOf = (body) => [...new Set([...String(body).matchAll(/"(?:quotaId|quotaValue|retryDelay)"\s*:\s*"([\w.-]{1,120})"/g)].map((m) => m[1]))].join(' ') || null;
+
 /** Is the key good? Never throws. Same answer shape as fishAccount; Gemini has no credit to read. */
 export async function geminiAccount(key, { fetchImpl = fetch, timeout = 6000 } = {}) {
   try {
@@ -133,8 +136,9 @@ export class GeminiVoice {
         body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
       });
       if (!r.ok) {
-        const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
-        throw Object.assign(new Error(r.status === 429 ? 'Gemini is rate limiting (the free allowance may be used up for now)' : `Gemini: ${said ?? `error ${r.status}`}`), { status: r.status });
+        const body = await r.text().catch(() => '');
+        const said = body.match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
+        throw Object.assign(new Error(r.status === 429 ? 'Gemini is rate limiting (the free allowance may be used up for now)' : `Gemini: ${said ?? `error ${r.status}`}`), { status: r.status, ...(r.status === 429 ? { quota: quotaOf(body) } : {}) });
       }
       const text = new TextDecoder();
       let rest = '', got = false;

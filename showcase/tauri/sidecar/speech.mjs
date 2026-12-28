@@ -3,8 +3,8 @@
 // - prose is spoken; list lines ("- ", "1. "), quotes ("> ", drafts), headings, tables, code blocks and the
 //   "Sources:" line are for the screen only (lists and drafts show on screen, never read out).
 // - markdown, links, URLs, emoji, file paths and long code are dropped from what's said.
-const SENTENCE_END = /[.!?…]+["'”’)\]]*(?=\s)/g;
-const SCREEN_ONLY = /^\s*(?:[-*•+]\s|\d{1,2}[.)]\s|>|#{1,6}\s|\||sources?\s*:)/i;
+const SENTENCE_END = /[.!?؟…]+["'”’)\]]*(?=\s)/g;
+const SCREEN_ONLY = /^\s*(?:[-*•+]\s|[\d٠-٩]{1,2}[.)]\s|>|#{1,6}\s|\||sources?\s*:|(?:ال)?(?:مصادر|مصدر)\s*:)/i;
 const LONG = 220; // speak a run-on sentence in pieces rather than wait for its end
 
 // Fish Audio S2 voice cues: [chuckling], [warm], [break]… shape how a line is said (tested on the JARVIS voice:
@@ -74,7 +74,7 @@ const IS_CUE = new RegExp(`^\\[(?:${CUE_BODY})\\]$`, 'i');
 // only where cues go: lowercase, a few words, at the start of a sentence. Mid-sentence brackets (a draft's
 // "[landlord name]") stay text.
 const LOOSE = /^\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]$/;
-const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
+const SENTENCE_START = /(?:^|[.!?؟…]["'”’)]*)\s*$/;
 // The body's emote tags set the tone of what follows when the model gave none.
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
@@ -120,11 +120,18 @@ const MATH_WORDS = [
   [/≈/g, ' is about '], [/≠/g, ' is not equal to '], [/≤/g, ' is less than or equal to '], [/≥/g, ' is greater than or equal to '],
   [/π/g, ' pi '], [/∞/g, ' infinity '], [/½/g, ' one half '], [/¼/g, ' one quarter '], [/¾/g, ' three quarters '],
 ];
+// The same in an Arabic sentence, in MATH_WORDS' order.
+const MATH_ARABIC = [' درجة مئوية', ' درجة فهرنهايت', ' درجة', ' تقسيم ', ' ضرب ', ' ضرب ', ' ناقص ', ' زائد أو ناقص ', ' الجذر التكعيبي لـ ', ' جذر ',
+  ' يساوي تقريبًا ', ' لا يساوي ', ' أصغر من أو يساوي ', ' أكبر من أو يساوي ', ' باي ', ' ما لا نهاية ', ' نصف ', ' ربع ', ' ثلاثة أرباع '];
+const powerArabic = (minus, n) => (minus ? ` أس سالب ${n} ` : n === '2' ? ' تربيع ' : n === '3' ? ' تكعيب ' : ` أس ${n} `);
+const mostlyArabic = (s) => { const t = s.replace(CUE, ''); return (t.match(/\p{Script=Arabic}/gu)?.length ?? 0) > (t.match(/\p{Script=Latin}/gu)?.length ?? 0); };
 // Voices read raw maths symbols oddly (3² or ÷), so they are said as words (#120).
 function mathWords(s) {
-  s = s.replace(/(⁻)?([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, m, d) => power(m, [...d].map((c) => SUPERSCRIPT[c]).join('')))
-    .replace(/(?<=[\p{L}\p{N})])\^(-)?(\d+)/gu, (_, m, n) => power(m, n));
-  for (const [re, word] of MATH_WORDS) s = s.replace(re, word);
+  const arabic = mostlyArabic(s), pow = arabic ? powerArabic : power;
+  if (arabic) s = s.replace(/°\s*م(?!\p{L})/gu, ' درجة مئوية');
+  s = s.replace(/(⁻)?([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, m, d) => pow(m, [...d].map((c) => SUPERSCRIPT[c]).join('')))
+    .replace(/(?<=[\p{L}\p{N})])\^(-)?(\d+)/gu, (_, m, n) => pow(m, n));
+  MATH_WORDS.forEach(([re, word], i) => { s = s.replace(re, arabic ? MATH_ARABIC[i] : word); });
   return s;
 }
 
@@ -139,7 +146,7 @@ export function speakable(text) {
     .replace(/[\s\S]+/, mathWords)
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
     .replace(/\(\s*\)|\[\s*\]/g, '')
-    .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/\s+([,.!?;:،؛؟])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
   return /[\p{L}\p{N}]/u.test(s.replace(CUE, '')) ? s : '';
@@ -152,7 +159,7 @@ const EARLY_MIN = 30, EARLY_WORDS = 60;
 function earlyCut(line, nl, all) {
   let best = null;
   const take = (end, from) => { if (end >= EARLY_MIN && (!best || end < best.end)) best = { end, from }; };
-  for (const m of line.matchAll(/[,;:](?=\s)/g)) take(m.index + 1, m.index + 1);
+  for (const m of line.matchAll(/[,;:،؛](?=\s)/g)) take(m.index + 1, m.index + 1);
   for (const m of line.matchAll(/\s[-–—](?=\s)/g)) take(m.index, m.index + m[0].length); // a spaced dash: not said
   let ended = false;
   for (const m of line.matchAll(SENTENCE_END)) {
@@ -210,7 +217,7 @@ export class SpeechText {
         const nl = this.buf.indexOf('\n');
         const head = (nl < 0 ? this.buf : this.buf.slice(0, nl)).trimStart();
         // Not enough of the line yet to know what kind it is ("1" could become "1. ").
-        const maybeSources = head && 'sources:'.startsWith(head.toLowerCase().replace(/\s+$/, ''));
+        const maybeSources = head && ['sources:', 'المصادر:', 'المصدر:'].some((w) => w.startsWith(head.toLowerCase().replace(/\s+$/, '')));
         if (nl < 0 && !all && (maybeSources || (head.length < 9 && !/[\p{L}]{3}/u.test(head)))) return;
         this.atLineStart = false;
         if (/^```|^~~~/.test(head)) { this.fence = !this.fence; this.skip = true; }
@@ -234,7 +241,7 @@ export class SpeechText {
         let m;
         while ((m = SENTENCE_END.exec(line))) { if (m.index + m[0].length < line.length || nl >= 0) { cut = m.index + m[0].length; break; } }
         if (cut < 0 && nl >= 0) cut = nl;
-        if (cut < 0 && line.length > LONG) { const sp = line.lastIndexOf(', ', LONG); cut = sp > 40 ? sp + 1 : line.lastIndexOf(' ', LONG); }
+        if (cut < 0 && line.length > LONG) { const sp = Math.max(line.lastIndexOf(', ', LONG), line.lastIndexOf('، ', LONG)); cut = sp > 40 ? sp + 1 : line.lastIndexOf(' ', LONG); }
         if (cut <= 0) {
           if (all) { this.out(this.buf); this.buf = ''; }
           return;
@@ -257,7 +264,7 @@ export function endsWithQuestion(text) {
     .replace(/\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]\s*$/, '') // a free-form cue at the very end
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
     .replace(/[\s*_~`"'”’»)\]]+$/u, '');
-  return /[?？]$/.test(s);
+  return /[?？؟]$/.test(s);
 }
 
 // Auto-listen (#44): after a spoken reply that asks something, or after every one if they chose so. The mic then

@@ -39,13 +39,16 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
 
 /**
  * languages: BCP-47 codes they speak (or a function), so their words are written down in the right language; empty: detected.
+ * voiceLanguage: the language her voice speaks (or a function), for models that take one; dropped if the model refuses it.
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, languages = null, connect }) {
+export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, languages = null, voiceLanguage = '', connect }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
+  let accent = true; // the voice's language, until the model turns it down
+  let talk = [], retell = null; // what was said, and how a call that started over is told it (restart)
   let hints = true; // the language codes, until the model turns them down
   const live = { state: 'closed' };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
@@ -60,23 +63,31 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     emit({ type: 'error', reason, message: String(message || reason) });
     setState('closed');
   };
+  const TALK_TURNS = 24, TALK_CHARS = 600;
+  const remember = () => {
+    for (const [who, text] of [['user', heard], ['jarvis', said]]) if (text.trim()) talk.push({ who, text: text.trim().slice(0, TALK_CHARS) });
+    talk = talk.slice(-TALK_TURNS);
+  };
   const endTurn = () => {
     if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
     if (said) emit({ type: 'caption', who: 'jarvis', text: said, done: true });
+    remember();
     if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
 
   const spoken = () => (hints && val(languages)) || [];
-  // A model that refuses the codes closes the call at once: go on without them.
+  const accentCode = () => (accent && !/2\.5/.test(model) && val(voiceLanguage)) || '';
+  // A model that refuses the codes closes the call at once: go on without them, the voice's first.
   const refusedHints = (why) => {
-    if (!spoken().length || !/language|transcription|invalid argument|unknown name|unsupported/i.test(String(why ?? ''))) return false;
-    hints = false;
+    if (!(spoken().length || accentCode()) || !/language|transcription|invalid argument|unknown name|unsupported/i.test(String(why ?? ''))) return false;
+    emit({ type: 'refused', what: accentCode() ? 'voice language' : 'languages heard' });
+    if (accentCode()) accent = false; else hints = false;
     return true;
   };
   const config = () => ({
     responseModalities: ['AUDIO'],
-    ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+    ...(voice || accentCode() ? { speechConfig: { ...(voice ? { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } : {}), ...(accentCode() ? { languageCode: accentCode() } : {}) } } : {}),
     systemInstruction: val(systemInstruction),
     ...(val(tools) ? { tools: val(tools) } : {}),
     inputAudioTranscription: spoken().length ? { languageCodes: spoken() } : {},
@@ -94,6 +105,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     const c = m.serverContent;
     if (c?.interrupted) {
       emit({ type: 'interrupted' });
+      if (said.trim()) talk.push({ who: 'jarvis', text: `${said.trim().slice(0, TALK_CHARS)}…` });
       audioOut = false; said = ''; turn++;
       setState('listening');
     }
@@ -153,6 +165,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       });
       if (g !== gen || stopped) { try { s.close(); } catch {} return; }
       session = s; ready = true;
+      if (retell && !handle && talk.length) send('sendClientContent', { turns: [{ role: 'user', parts: [{ text: retell(talk) }] }], turnComplete: false });
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
@@ -165,13 +178,20 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   return Object.assign(live, {
     async start() {
       if (!stopped) return;
-      stopped = false; heard = said = ''; handle = null; tries = 0; userTurn = true;
+      stopped = false; heard = said = ''; talk = []; retell = null; handle = null; tries = 0; userTurn = true;
       await open(false);
     },
     stop() {
       if (stopped) return;
       hangUp();
       setState('closed');
+    },
+    /** Starts over with the prompt and settings as they are now: a new session, not a resumed one, which keeps answering
+     *  as it was first told. note(talk): what the new one is told of the call so far. Null while they are mid-sentence. */
+    restart(note) {
+      if (stopped || !session || heard) return null;
+      handle = null; tries = 0; retell = note;
+      return open(false);
     },
     /** Mic audio: 16 kHz 16-bit mono PCM, as bytes or base64. */
     pushAudio(pcm) { send('sendRealtimeInput', { audio: { data: b64(pcm), mimeType: `audio/pcm;rate=${LIVE_IN_RATE}` } }); },

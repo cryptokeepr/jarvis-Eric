@@ -264,6 +264,12 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   many.setProvider('gemini'); many.setKey('g-key'); await settle();
   for (let i = 0; i < 3; i++) { made.at(-1).onError(new Error('Gemini is rate limiting')); await settle(); }
   assert.equal(made.length, 3, 'stopped after three'); assert.equal(many.ready, 0);
+  // Out of allowance (a 429): it stops at once, and account checks don't start it again: what's left is for replies.
+  made.length = 0;
+  many.setVoice('Puck'); await settle();
+  made.at(-1).onError(Object.assign(new Error('Gemini is rate limiting'), { status: 429 })); await settle();
+  await many.check(); await settle();
+  assert.equal(made.length, 1);
 }
 console.log('speaker tests: passed');
 { // Voice cues aren't counted as spoken text.

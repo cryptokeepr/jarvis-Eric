@@ -145,7 +145,12 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
           ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
           turn.shown = e.text;
         }
-        if (e.done) endTurn();
+        // Which language it was in, never the words.
+        if (e.done) { const n = (re) => e.text.match(re)?.length ?? 0; log('live_reply', { arabic: n(/\p{Script=Arabic}/gu), latin: n(/\p{Script=Latin}/gu) }); endTurn(); }
+        return;
+      case 'relanguage':
+      case 'refused':
+        log(`live_${e.type}`, { code: e.code, what: e.what });
         return;
       case 'replacement':
         request = newTurn();
@@ -274,6 +279,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     },
     /** Busy: a call is open and something is going on in it (she's talking or thinking, or a tool runs). */
     busy: () => !!brain && !brain.quiet(),
+    /** The reply language changed: the open call takes it up at its next quiet moment. */
+    refresh() { brain?.refresh?.(); },
     /** A background agent's news for the open call; false when there's no call to take it. */
     news(text) { if (!brain) return false; brain.news(text); return true; },
   };

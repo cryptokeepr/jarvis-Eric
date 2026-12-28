@@ -86,8 +86,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
 }
 
 { // A chosen speech language (Voice settings) is named in the prompt, read on every connect; the voice is untouched.
-  // Native-audio Live models pick their language from the conversation and the system instruction (Live API guide), so
-  // no speechConfig.languageCode is sent.
+  // The voice is told too: without a code Google's voices lean to American English (Live API guide).
   const { tools } = createTools({ ...base, ask: async () => null });
   let lang = 'ar-SA';
   const { t, brain } = setup({ tools, voice: 'Charon', speechLang: () => lang });
@@ -99,7 +98,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.deepEqual(config.inputAudioTranscription, { languageCodes: ['ar-SA', 'en-US'] }, 'and their words are written down in it');
   assert.doesNotMatch(config.systemInstruction, /language they're speaking|use English|unless they speak another/i);
   assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
-  assert.equal(config.speechConfig.languageCode, undefined);
+  assert.equal(config.speechConfig.languageCode, 'ar');
   brain.stop();
   lang = 'auto';
   await brain.start();

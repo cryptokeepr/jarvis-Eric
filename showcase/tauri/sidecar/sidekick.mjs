@@ -45,7 +45,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, BEATS, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
@@ -72,7 +72,7 @@ import { guardTools } from './loopguard.mjs';
 import { createDecisionStatus, DECISION_NAMES, decisionProvider, layaUrl } from './decisionmodels.mjs';
 import { createDecisionRouter } from './decisionrouter.mjs';
 import { cameToFront, directReply, directRoute } from './directroute.mjs';
-import { fixedLanguageRule } from './language.mjs';
+import { fixedLanguageRule, languageLine, replyLanguage, REPLY_LANGS, beatsFor, lineIn, failedLine, voiceFailedLine } from './language.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
@@ -151,6 +151,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
+  replyLang: '', // the language I answer in, whatever they speak: 'en-US', 'ar-SA', or '' for the same as speechLang
   tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
@@ -225,6 +226,12 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
 }
+// The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list.
+const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'ja-JP', 'ko-KR', 'zh-CN', 'hi-IN'];
+const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
+// The language of every reply, in Classic, Live and Stage 0's direct path.
+const replyLangId = () => replyLanguage(config.replyLang, process.platform === 'darwin' ? speechLangId() : 'auto');
+const appLine = (id, ...args) => lineIn(replyLangId(), id, ...args);
 // The second brain's locations in use (null when off or its root is gone): the saved ones, and each one left unset
 // found in root again (each new chat looks again; a saved one is never replaced). File tools, prompt and skills follow it.
 const brain = () => resolveBrain(config.secondBrain, HOME);
@@ -272,6 +279,7 @@ let voiceProblemAt = 0;
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
 const speech = createSpeaker({
+  beatPhrases: beatsFor(replyLangId(), BEATS),
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
   log: (kind, data) => logLine(kind, data),
@@ -286,7 +294,7 @@ const speech = createSpeaker({
     }
     if (Date.now() - voiceProblemAt < 10 * 60_000) return;
     voiceProblemAt = Date.now();
-    say(voiceProblemText(what, tts().name), 'concerned');
+    say(voiceFailedLine(replyLangId(), what, tts().name, voiceProblemText(what, tts().name)), 'concerned');
   },
 });
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
@@ -927,7 +935,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${live ? '' : `${languageLine(replyLangId())}\n`}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -942,7 +950,7 @@ const system = ({ live = false } = {}) => {
   const lite = config.lite && !live;
   const appRule = !lite && HANDS_OK ? `\n${CURRENT_PAGE_RULE}` : '';
   // Live puts its own at the end (livebrain.mjs langLine).
-  const language = live ? '' : fixedLanguageRule(MAC ? speechLangId() : 'auto') || (VOICE_ON() ? '' : REPLY_LANGUAGE_RULE);
+  const language = live ? '' : fixedLanguageRule(replyLangId()) || (VOICE_ON() ? '' : REPLY_LANGUAGE_RULE);
   return `${lite ? litePrompt() : stablePrompt()}${secondBrainBlock(brain())}${appRule}${language && `\n\n${language}`}`;
 };
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
@@ -1385,6 +1393,8 @@ function problem(area, err, ctx = {}) {
 }
 // A spoken bubble has room to say where the fix is.
 const aloud = (p) => (p.where === 'model' ? `${p.text} Open the Model page in ${PANEL}.` : p.text);
+// Why a reply failed, in the language of the replies.
+const replyFailed = (err) => { const p = problem('reply', err, { who: PROVIDER_LABELS[config.provider] }); return failedLine(replyLangId(), p, aloud(p)); };
 const linked = (p) => ({ code: p.code, copy: p.copy });
 const OS_LINE = `${MAC ? `macOS ${macVersion}` : LINUX ? distro || 'Linux' : `${os.type()} ${os.release()}`} (${process.platform} ${os.arch()})`;
 // from: 'panel' or the setup guide, whichever asked; it hears how the copy went.
@@ -1453,7 +1463,7 @@ async function readyAgent() {
   if (agentStale && agent) { agent = null; }
   agentStale = false;
   let cc;
-  try { cc = await claudeCodeRoute(); } catch (e) { return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] })); }
+  try { cc = await claudeCodeRoute(); } catch (e) { return replyFailed(e); }
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
   if (!agent) {
     try { const c = await credsFor(); credsBaseUrl = c.baseUrl; credsAccountId = c.accountId; } catch { credsBaseUrl = undefined; credsAccountId = undefined; }
@@ -1506,7 +1516,7 @@ const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     newCall(); // a question from the last call isn't waiting for an answer in this one
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, router: stage0 });
+    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, replyLang: replyLangId, router: stage0 });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -1524,7 +1534,7 @@ const liveCall = createLiveCall({
 const directDone = []; // what was opened this way since the main model last heard, for its next request
 async function openDirectly(text, req) {
   const app = MAC ? directRoute(text) : null; // only macOS can say here whether the app came up
-  if (!app || !/^(auto|ar|en)\b/.test(speechLangId())) return false; // it answers in Arabic or English
+  if (!app || !/^(auto|ar|en)\b/.test(replyLangId())) return false; // it answers in Arabic or English
   const { signal } = req.controller;
   if (signal.aborted) return true;
   busy = true; quiet = false; autoTurn = null; controller = req.controller;
@@ -1553,7 +1563,7 @@ async function openDirectly(text, req) {
     const sure = await cameToFront(app, { signal });
     ended(sure, result);
     logLine('tool_done', { turn, id, ms: Date.now() - t0, seen: sure });
-    lastReply = directReply(app, text, sure, speechLangId()); lastFailed = !sure;
+    lastReply = directReply(app, text, sure, replyLangId()); lastFailed = !sure;
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
     voice?.say(lastReply); voice?.end();
     ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null } });
@@ -1564,7 +1574,7 @@ async function openDirectly(text, req) {
     voice?.abort();
     if (signal.aborted) {
       lastFailed = !quiet;
-      ui({ kind: 'agent', e: quiet ? { type: 'done' } : { type: 'error', message: 'Okay, stopping.', speech: null } });
+      ui({ kind: 'agent', e: quiet ? { type: 'done' } : { type: 'error', message: appLine('stopping'), speech: null } });
     } else {
       over = false;
       logLine('tool_error', { turn, id, ms: Date.now() - t0, result: String(e?.message ?? e).slice(0, 300) });
@@ -1789,7 +1799,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     if (retryNext) ui({ kind: 'agent', e: { type: 'done' } });
     else if (controller.signal.aborted && quiet) ui({ kind: 'agent', e: { type: 'done' } });
     else {
-      const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }));
+      const msg = stalled ? stallMessage() : controller.signal.aborted ? appLine('stopping') : replyFailed(err);
       console.error('prompt failed', err);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
     }
@@ -1818,7 +1828,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
   return retryNext;
 }
 const STALL_MS = 120_000;
-const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
+const stallMessage = () => appLine('stalled', PROVIDER_LABELS[config.provider]);
 
 // ---------- asking the user (input bubble in the overlay) ----------
 let askSeq = 0;
@@ -1986,8 +1996,8 @@ async function setReplies(mode) {
   agentStale = true; // the spoken and written styles are different prompts
   if (mode === 'text') { speech.stop(); speech.stopWarm?.(); } // no spoken replies: VoiceStudio isn't kept warm either
   menu(); if (onboarding) obState();
-  if (mode === 'voice') speakLine('Voice is on. This is how I sound.');
-  else say('Text only from now on.', 'happy');
+  if (mode === 'voice') speakLine(appLine('voiceOn'));
+  else say(appLine('textOnly'), 'happy');
 }
 
 // A line from the app itself (not the model), shown and spoken.
@@ -2489,7 +2499,7 @@ function panelState() {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
+      on: !!config.voice, lang: speechLangId(), reply: REPLY_LANGS.includes(config.replyLang) ? config.replyLang : '', langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
@@ -2505,9 +2515,8 @@ function panelState() {
 }
 
 
-// The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list.
-const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'ja-JP', 'ko-KR', 'zh-CN', 'hi-IN'];
-const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
+// The next request answers in it; an open Live call, from its next quiet moment.
+function replyLangChanged() { agentStale = true; speech.setBeats(beatsFor(replyLangId(), BEATS)); liveCall.refresh(); menu(); }
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
@@ -2591,7 +2600,7 @@ function onVoice(m) {
       if (m.reason === 'failed' && m.message) problem('hearing', `no_input failed: ${m.message}`);
       say(micTrouble(process.platform, m.reason), 'concerned');
     }
-    else if (m.code === 'nothing_heard') say(m.spoke ? "I heard you but couldn't make out the words. Try again a little closer to the mic?" : `I didn't hear anything. ${talkHowLong()}.`, 'concerned');
+    else if (m.code === 'nothing_heard') say(m.spoke ? appLine('unclear') : appLine('unheard', talkHowLong()), 'concerned');
     else if (m.code === 'dictation_off') {
       say('This version of macOS needs Dictation on for me to hear you. Turn it on in the Keyboard settings I just opened.', 'concerned');
       openUrl('x-apple.systempreferences:com.apple.Keyboard-Settings.extension');
@@ -2663,7 +2672,7 @@ async function onMenu(id, via) {
   else if (id === 'new') {
     endIntro();
     freshSession('new'); menu();
-    say('Fresh start. What are we doing?', 'happy');
+    say(appLine('fresh'), 'happy');
   } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
   else if (id === 'panel') send({ type: 'panel_show' });
   else if (id === 'quit') send({ type: 'quit' });
@@ -2676,7 +2685,7 @@ async function onMenu(id, via) {
     const done = id.startsWith('done:');
     updateCommitment(id.slice(5), { status: done ? 'done' : 'dropped' }).then((c) => {
       menu(); showList({ flash: c?.id, seconds: 4 });
-      if (c && done) ui({ kind: 'agent', e: { type: 'emote', action: 'hype' } }), say(c.advanced ? `Done: ${c.text}. See you again ${shortWhen(c.due)}!` : `Done: ${c.text}. That's what I'm talking about!`, 'happy');
+      if (c && done) ui({ kind: 'agent', e: { type: 'emote', action: 'hype' } }), say(c.advanced ? appLine('doneAgain', c.text, shortWhen(c.due)) : appLine('done', c.text), 'happy');
       scheduleReminders();
     });
   }
@@ -2684,7 +2693,13 @@ async function onMenu(id, via) {
   else if (id.startsWith('speechlang:') && MAC) {
     const lang = id.slice(11);
     if (!SPEECH_LANGS.includes(lang)) return;
-    config.speechLang = lang; langInfo = null; agentStale = true; saveConfig(); voiceConfig(); menu();
+    config.speechLang = lang; langInfo = null; saveConfig(); voiceConfig(); replyLangChanged();
+  }
+  // The language I answer in ('' = the same as they speak), whatever language I hear.
+  else if (id.startsWith('replylang:')) {
+    const lang = id.slice(10);
+    if (lang && !REPLY_LANGS.includes(lang)) return;
+    config.replyLang = lang; saveConfig(); replyLangChanged();
   }
   else if (/^studiospeak_(short|medium|full)$/.test(id)) { config.studioSpeak = id.slice(12); speech.setStudioSpeak?.(config.studioSpeak); saveConfig(); menu(); }
   // The two master switches.
@@ -3262,7 +3277,7 @@ async function remindTick() {
     enqueue(`(System, not ${userName}: these commitments are due now. Nudge ${userName} about them in one or two sentences, in character. Start with the [remind] tag, or [upset] if it's well overdue. If they answer "snooze", "in 10 minutes" or "move it to tomorrow", use snooze_reminder.)\n${list}`, { listenAfter: snoozeListenOn() });
   } else {
     ui({ kind: 'agent', e: { type: 'emote', action: 'remind' } });
-    say(`Reminder: ${due[0].text}`, 'concerned');
+    say(appLine('reminder', due[0].text), 'concerned');
   }
 }
 function reminderRetry() { setTimeout(() => remindTick().catch(() => {}), 2000); }

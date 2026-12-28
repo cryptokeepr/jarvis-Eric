@@ -47,6 +47,7 @@ export const BEATS = [
   'Moment.', 'Okay, checking.', 'Sure, checking.', 'Okie-dokie.',
 ];
 const RECENT = 8; // a beat isn't picked again until this many others have played
+const SPENT_MS = 60 * 60_000; // what's left of an allowance is for replies: no beats this long after a 429
 const PREWARM_MS = 20_000; // a socket opened ahead of a reply that nothing takes is closed after this
 // VoiceStudio: how much of a reply is spoken, in characters (its text is always all shown). 0: no cap.
 export const STUDIO_CAPS = { short: 160, medium: 320, full: 0 };
@@ -90,11 +91,14 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
+  let spent = -Infinity; // when the service last said the allowance is used up: no beats are made for a while
+  let silent = !beatPhrases.length; // no beats in the reply's language
   let prewarmed = null; // Fish's socket opened ahead of a reply (prewarm), for the key, voice and model it was opened with
   // A random beat, not one of the last few: one that's already made if there is one, so it plays instantly.
   const shipped = () => bundled(voice, model);
   const ready = (p) => beats.has(p) || !!shipped()?.has(p);
   const pickBeat = () => {
+    if (silent) return null;
     const fresh = beatPhrases.filter((p) => !recent.includes(p));
     const pool = [fresh.filter(ready), beatPhrases.filter(ready), fresh, beatPhrases].find((x) => x.length);
     const phrase = pool?.[Math.floor(Math.random() * pool.length)] ?? BEATS[0];
@@ -107,22 +111,22 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // credit, or too many requests): the next account check starts it again.
   function warm() {
     if (warming) return warming;
-    const k = key, vo = voice, mo = model, p = P;
-    const same = () => key === k && voice === vo && model === mo && P === p;
+    const k = key, vo = voice, mo = model, p = P, phrases = beatPhrases;
+    const same = () => key === k && voice === vo && model === mo && P === p && beatPhrases === phrases;
     const name = `${p.id}.${vo}.${mo}`.replace(/[^\w.-]/g, '_');
     const mine = warming = (async () => {
       if (p.warmDelay) await new Promise((r) => { setTimeout(r, p.warmDelay).unref?.(); });
       if (!same()) return;
       const kept = await Promise.resolve().then(() => beatStore?.read(name)).catch(() => null);
       if (!same()) return;
-      for (const [phrase, pcm] of Object.entries(kept?.beats ?? {})) if (beatPhrases.includes(phrase) && typeof pcm === 'string' && !beats.has(phrase)) beats.set(phrase, [pcm]);
+      for (const [phrase, pcm] of Object.entries(kept?.beats ?? {})) if (typeof pcm === 'string' && !beats.has(phrase)) beats.set(phrase, [pcm]);
       let made = 0, failed = 0;
-      for (const phrase of beatPhrases) {
-        if (!same() || failed >= 3) break;
+      for (const phrase of phrases) {
+        if (!same() || failed >= 3 || now() - spent < SPENT_MS) break;
         if (beats.has(phrase) || bundled(vo, mo)?.has(phrase)) continue; // kept, or shipped with the app
         const chunks = await new Promise((done) => {
           const got = [];
-          const v = new p.Voice({ key: k, voice: vo, model: mo, onAudio: (pcm) => got.push(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)), onEnd: () => done(got), onError: () => done(null) }).open();
+          const v = new p.Voice({ key: k, voice: vo, model: mo, onAudio: (pcm) => got.push(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)), onEnd: () => done(got), onError: (e) => { if (e?.status === 429) { spent = now(); log('beats_paused', { quota: e.quota }); } done(null); } }).open();
           v.say(phrase); v.end();
         });
         if (!chunks?.length) { failed++; continue; }
@@ -303,8 +307,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       /** Something slow is starting: a short beat, unless it's already said something. */
       beat() {
         if (done || beat || said.length || heard) return false;
+        const phrase = pickBeat();
+        if (!phrase) return false;
         beat = true;
-        const phrase = pickBeat(), shippedBeat = shipped()?.get(phrase), chunks = beats.get(phrase);
+        const shippedBeat = shipped()?.get(phrase), chunks = beats.get(phrase);
         if (!shippedBeat && !chunks) { me.say(phrase); return true; }
         log('speech_beat', { id, ms: Date.now() - t0 });
         spoken += phrase.length + 1; // played ahead of the reply, so the feelings after it start later
@@ -335,7 +341,8 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         onEnd: () => finish(true),
         onError: async (err) => {
           if (done) return;
-          log('speech_error', { id, model: m, heard: err.heard, message: err.message });
+          if (err.status === 429) spent = now();
+          log('speech_error', { id, model: m, heard: err.heard, message: err.message, ...(err.quota ? { quota: err.quota } : {}) });
           if (!err.heard && !heard) {
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
@@ -416,7 +423,14 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     get localVoice() { return localVoice; },
     get local() { return local; },
     checkLocal,
-    get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
+    get ready() { return beatPhrases.filter(ready).length; },
+    // The beats for the reply's language (language.mjs beatsFor); an empty list: none, rather than another language's.
+    // Ones made before stay, so switching back costs nothing.
+    setBeats(list) {
+      if (list === beatPhrases) return;
+      beatPhrases = list; silent = !list.length; recent = [];
+      if (key && !silent) warm();
+    },
     get model() { return model; },
     get on() { return localOn || !!key; },
     check,

@@ -12,7 +12,7 @@ import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { adds, correction, directOpen, executeStep, namedApps, onlyOpens, opened, replacementOpen, requestScope, serialized, wantsApp } from './requests.mjs';
-import { fixedLanguageRule, spokenLanguages } from './language.mjs';
+import { callSoFar, fixedLanguageRule, spokenLanguages, voiceLanguage } from './language.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
 export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. A standalone request to open another app during a task replaces that task. Stop after opening it unless they request more. When they correct themselves (لا، بدل كذا or no, instead), call only the replacement once. Never resume cancelled steps. Mention any already completed action when relevant. For an app name use open with the name in target. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one).`;
@@ -43,12 +43,11 @@ export const langLine = (code) => `\n${fixedLanguageRule(code) || "Reply in the 
 /**
  * tools: the tool array (or a function returning it, read on every connect and call). system: a function returning the
  * prompt Classic would send (personality, memory, second brain, focus, crew). The rest goes to createLive (key, model,
- * voice, connect). speechLang: 'auto' or a locale like 'ar-SA' (a value or a function, read on every connect); a locale
- * is named in the prompt. Native-audio Live models take their language from the conversation and the system
- * instruction (the Live API guide), so it isn't sent as speechConfig.languageCode. router (decisionrouter.mjs) only
+ * voice, connect). speechLang (heard) and replyLang (spoken back; the same unless given): 'auto' or a locale like 'ar-SA'
+ * (values or functions, read on every connect); replyLang is named in the prompt and sent as the voice's language. router (decisionrouter.mjs) only
  * watches: it hears each request's words and tools, and nothing here reads anything back from it.
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', router = null, ...liveOpts }) {
+export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = speechLang, router = null, ...liveOpts }) {
   const running = new Map();
   const seen = new Set();
   let serial = 0, scope = requestScope(serial);
@@ -117,16 +116,24 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   }
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
-  const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
+  let stale = false; // the settings changed during the call: connect again with them at the next quiet moment
+  const flush = () => {
+    if (stale && quiet()) {
+      const again = live.restart((said) => callSoFar(val(replyLang), said));
+      if (again) { stale = false; emit({ type: 'relanguage', code: val(replyLang) }); again.then(flush); return; } // news waits for the new connection
+    }
+    while (held.length && quiet()) live.pushNote(held.shift());
+  };
   // New words while a tool runs ("stop"): scrolling on and on ends there. The first moments are still the request's own words
   // arriving late.
   const LATE_WORDS = 2000;
   const spokeUp = () => { for (const e of running.values()) if (Date.now() - e.began > LATE_WORDS) e.spoke.abort(); };
   const live = createLive({
     ...liveOpts,
-    systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
+    systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(replyLang))}`,
     tools: () => liveDeclarations(val(tools), slow),
-    languages: () => spokenLanguages(val(speechLang)),
+    voiceLanguage: () => voiceLanguage(val(replyLang)),
+    languages: () => spokenLanguages(val(speechLang), val(replyLang)),
     emit: (e) => {
       if (e.type === 'turn') {
         captionStart = 0;
@@ -262,6 +269,8 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     quiet,
     /** A background agent's news (newsDesk's enqueue text): into the call now if quiet, else at the next quiet moment. */
     news(text) { held.push(String(text)); flush(); },
+    /** The reply language changed: the open call carries on in the new one, from its next quiet moment. */
+    refresh() { stale = true; flush(); },
     pushAudio: (pcm) => live.pushAudio(pcm),
     pushImage: (data, mimeType) => live.pushImage(data, mimeType),
   };

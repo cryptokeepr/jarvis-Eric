@@ -289,4 +289,19 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.equal(live.state, 'closed');
 }
 
+{ // So is the voice's language, dropped first when refused; 2.5 models are never sent one.
+  const { t, out, live } = setup({ live: { voiceLanguage: () => 'ar', languages: () => ['ar-SA'] } });
+  await live.start();
+  assert.equal(t.calls[0].params.config.speechConfig.languageCode, 'ar');
+  t.calls[0].drop(1007, 'Unsupported language code');
+  await tick();
+  assert.equal(t.calls[1].params.config.speechConfig?.languageCode, undefined);
+  assert.deepEqual(t.calls[1].params.config.inputAudioTranscription, { languageCodes: ['ar-SA'] });
+  assert.ok(out.some((e) => e.type === 'refused') && !out.some((e) => e.type === 'error'));
+  live.stop();
+  const old = setup({ live: { model: 'gemini-2.5-flash-native-audio', voiceLanguage: () => 'ar' } });
+  await old.live.start();
+  assert.equal(old.t.calls[0].params.config.speechConfig?.languageCode, undefined);
+}
+
 console.log('live ok');

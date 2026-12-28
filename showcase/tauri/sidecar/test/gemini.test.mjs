@@ -130,8 +130,9 @@ assert.equal('annotations' in speechRequest('Hi.').input[0].content[0], false);
   assert.equal(got.errors[0].status, 400); assert.equal(got.errors[0].heard, false); assert.equal(got.ended, 0);
 }
 { // Too many requests.
-  const { v, got } = run({}, () => ({ ok: false, status: 429, text: async () => '{}' }));
+  const { v, got } = run({}, () => ({ ok: false, status: 429, text: async () => '{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay-FreeTier","quotaValue":"10"}]},{"retryDelay":"31s"}]}}' }));
   v.say('Hi.'); await tick();
+  assert.equal(got.errors[0].quota, 'RequestsPerDay-FreeTier 10 31s', 'which limit it was, for the log');
   assert.match(got.errors[0].message, /rate limiting/); assert.equal(got.errors[0].status, 429);
 }
 { // An error in the middle of the stream, after some audio: heard says so.
