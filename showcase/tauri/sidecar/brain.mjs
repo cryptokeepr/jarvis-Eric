@@ -135,6 +135,27 @@ const redact = (t) => redactText(String(t), { secrets: (secrets ??= environmentS
 // Things redactText doesn't know (it catches keys and tokens): card-like digit runs and named secrets.
 const SECRETISH = /\b(?:\d[ -]?){12,19}\b|\b(?:password|passcode|passphrase|pin code|api key|secret key|access token|2fa code|one-time code)\b|كلم[ةه] (?:المرور|السر)|رمز (?:التحقق|الدخول)|مفتاح (?:سري|خاص)|رقم (?:البطاق[ةه]|الحساب)/i;
 
+/** One fact as it may be stored, or null: too short or long, or it holds something secret. */
+export function cleanFact(text) {
+  const t = redact(text ?? '').replace(/\s+/g, ' ').trim();
+  return t.length < 3 || t.length > 240 || t.includes(REDACTION_MARKER) || SECRETISH.test(t) ? null : t;
+}
+/** Whether a fact is of a kind only their own words can state (NEEDS_SAYING), and they didn't. Asking to remember it
+ *  while naming a language counts as saying it. */
+export const notSaid = (fact, said) => unsaid(fact, said) && !(ASKS.test(said) && LANGUAGE.test(said));
+const ASKS = /\bremember\b|تذك|احفظ|سجل/iu;
+
+// "Remember that …" said plainly, for when no model can be reached to do it: what follows, in their words, or null.
+// Questions ("remember when…", "تذكر وش قلت") are not that.
+const REMEMBER = /^\s*(?:(?:hey\s+)?jarvis[\s,،]+|(?:يا\s+)?جارفي?س[\s,،]+)?(?:please\s+|لو سمحت\s+|من فضلك\s+)?(?:remember(?:\s+that\b|\s*:|(?=\s+(?:my|i|i'm|we|our)\b))|(?:تذك[\u064b-\u0652]*ر[\u064b-\u0652]*ي?|[اإ]حفظي?(?=\s+(?:عندك|في\s+(?:ال)?ذاكر|ب?[أإا]ن\s))(?:\s+(?:عندك|في\s+(?:ال)?ذاكر(?:ة|تك)))?|سج[\u064b-\u0652]*ل\s+عندك|لا\s+تنس[ىي]?)(?:\s+لي)?(?:\s*[:،]|\s+(?:ب?[أإا]ن\s+)?(?=\S)))\s*/iu;
+const ASKING = /^(?:وش|ايش|إيش|شنو|متى|وين|أين|اين|كيف|من|مين|هل|كم|ليش|لماذا|لما|يوم|what|when|where|how|who|why|if)(?=\s|$)|[?؟]\s*$/iu;
+export function rememberText(text) {
+  const s = String(text ?? '').trim(), m = REMEMBER.exec(s);
+  if (!m || /[?؟]\s*$/.test(s)) return null;
+  const rest = s.slice(m[0].length).replace(/[.\s]+$/, '');
+  return rest.split(/\s+/).length < 2 || ASKING.test(rest) ? null : cleanFact(rest);
+}
+
 /** The model's JSON → { summary, facts: [{ text, replaces? }] }. Throws if there's no usable JSON.
  *  said: their own words (saidIn); facts of the NEEDS_SAYING kinds they never stated are left out. */
 export function parseBrain(text, { knownIds = [], wantSummary = false, said = null } = {}) {
@@ -144,8 +165,8 @@ export function parseBrain(text, { knownIds = [], wantSummary = false, said = nu
   const j = JSON.parse(raw.slice(a, b + 1));
   const known = new Set(knownIds);
   const facts = (Array.isArray(j.facts) ? j.facts : []).flatMap((f) => {
-    const t = redact(typeof f === 'string' ? f : f?.text ?? '').replace(/\s+/g, ' ').trim();
-    if (t.length < 3 || t.length > 240 || t.includes(REDACTION_MARKER) || SECRETISH.test(t) || (said !== null && unsaid(t, said))) return [];
+    const t = cleanFact(typeof f === 'string' ? f : f?.text);
+    if (!t || (said !== null && unsaid(t, said))) return [];
     const replaces = typeof f?.replaces === 'string' && known.has(f.replaces) ? f.replaces : undefined;
     return [replaces ? { text: t, replaces } : { text: t }];
   }).slice(0, 20);
@@ -160,13 +181,26 @@ export function parseBrain(text, { knownIds = [], wantSummary = false, said = nu
 /** The memory pass over finished turns (a Classic conversation ending, a Live call hung up): null when nothing was
  *  said, else { model, facts } to learn. ask({ system, text }) → { text, model }: the side model (oneShot). */
 export async function memoryFacts({ messages, name, facts = [], ask, clean }) {
+  const words = memoryWords({ messages, name, clean });
+  return words && learnFrom({ ...words, name, facts, ask });
+}
+
+/** What a memory pass reads, as plain text ({ turns, said }), so it can wait for a model that can't be reached now; null
+ *  when nothing was said. Exchanges where they had something saved or deleted are left out: that is already done. */
+export function memoryWords({ messages, name, clean }) {
+  const groups = [];
+  for (const m of messages) { if (!groups.length || (m.role === 'user' && groups.at(-1).some((x) => x.role !== 'user'))) groups.push([]); groups.at(-1).push(m); }
+  const asked = (g) => g.some((m) => m.role === 'assistant' && Array.isArray(m.content) && m.content.some((p) => p.type === 'tool_call' && /(?:^|__)(?:remember_fact|forget_fact)$/.test(p.name)));
+  messages = groups.filter((g) => !asked(g)).flat();
   // What was typed into an app or written into a file (a password, a draft) goes as its length only (redactArgs).
   const told = messages.map((m) => (m.role === 'assistant' && Array.isArray(m.content)
     ? { ...m, content: m.content.map((p) => (p.type === 'tool_call' ? { ...p, args: redactArgs(p.name, p.args ?? {}) } : p)) } : m));
   const turns = transcript(told, name, clean);
-  if (!turns.trim()) return null;
+  return turns.trim() ? { turns: redact(turns), said: redact(saidIn(messages, clean)) } : null;
+}
+export async function learnFrom({ turns, said, name, facts = [], ask }) {
   const { text, model } = await ask({ system: memoryPrompt(name), text: memoryInput({ facts, turns }) });
-  return { model, ...parseBrain(text, { knownIds: facts.map((f) => f.id), said: saidIn(messages, clean) }) };
+  return { model, ...parseBrain(text, { knownIds: facts.map((f) => f.id), said }) };
 }
 
 /** A queue for the memory passes: run(fn) starts fn once every earlier one has settled (a failure too), so two

@@ -349,7 +349,7 @@ console.log('store tests: all passed');
   const newer = JSON.stringify({ version: 2, things: ['from the future'] });
   fs.writeFileSync(mem, newer);
   await N.addCommitment('call mum', null);
-  await N.addFact('likes tea');
+  await assert.rejects(N.addFact('likes tea'), /newer Jarvis/, 'and never called saved');
   await N.flushWrites();
   assert.equal(fs.readFileSync(mem, 'utf8'), newer, 'newer memory.json left untouched');
   console.log('downgrade guard: passed');

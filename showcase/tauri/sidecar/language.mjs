@@ -53,6 +53,8 @@ const LINES = {
   unclear: [() => "I heard you but couldn't make out the words. Try again a little closer to the mic?", () => 'سمعتك بس ما فهمت الكلام. تعيدها وأنت أقرب للمايك؟'],
   unheard: [(how) => `I didn't hear anything. ${how}.`, () => 'ما سمعت شي. جرّب مرة ثانية.'],
   voiceOn: [() => 'Voice is on. This is how I sound.', () => 'الصوت شغال. هذا صوتي.'],
+  savedAnyway: [(why) => `${why} I did save what you asked me to remember, in your own words.`, (why) => `${why} لكن حفظت اللي طلبت مني أتذكره، بكلامك كما هو.`],
+  notSaved: [(why) => `${why} What you asked me to remember was not saved either.`, (why) => `${why} واللي طلبت مني أتذكره ما انحفظ.`],
   textOnly: [() => 'Text only from now on.', () => 'من الحين أرد بالكتابة فقط.'],
 };
 export const lineIn = (code, id, ...args) => LINES[id][isArabic(code) ? 1 : 0](...args);

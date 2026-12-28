@@ -8,7 +8,7 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
-import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
+import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, resultLog, toolLog } from './safety.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
@@ -26,10 +26,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
+  addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, forgottenAt, listItems, listFacts, nextDue, saveScrubbed, withoutFacts, pickFacts, planFold,
   touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
-import { foldInput, foldPrompt, memoryFacts, oneAtATime, oneShot, parseBrain, parseSkill, saidIn, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
+import { createMemoryJobs } from './memoryjobs.mjs';
+import { foldInput, foldPrompt, learnFrom, memoryWords, oneShot, rememberText, parseBrain, parseSkill, saidIn, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
@@ -755,6 +756,8 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn,
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
   pointScale: () => pointScale(config.model ?? ''),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
+  // A fact saved or deleted by a tool: What I remember shows it at once. gone: what was deleted.
+  memory: { said: () => turnWords, changed: (gone) => { if (gone) forgot(gone); menu(); syncSoon(); } },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
   sideSearch: async () => {
@@ -860,6 +863,7 @@ function anim(name, args = {}) {
     case 'web_fetch': return { tool: 'web', variant: 'fetch', label: 'reading', detail: host(args.url) };
     case 'web_search': return { tool: 'web', variant: 'search', label: 'searching', detail: 'the web' };
     case 'remember_commitment': return { tool: 'write', variant: 'create', label: 'saving', detail: 'a reminder' };
+    case 'remember_fact': return { tool: 'write', variant: 'create', label: 'remembering', detail: 'that' };
     case 'forget_fact': return { tool: 'write', variant: 'crumble', label: 'forgetting', detail: 'that' };
     case 'start_focus': return { tool: 'run', variant: 'progress', label: 'focusing', detail: `${args.minutes ?? 25} min` };
     case 'stop_focus': return { tool: 'run', variant: 'ok', label: 'ending', detail: 'focus' };
@@ -919,7 +923,7 @@ A message may include a picture of an area they selected on screen, or marked by
 ${VOICE_OK ? `${userName} often talks to you by voice, so their messages may be speech transcripts: expect missing punctuation and misheard words, and act on what they most likely meant. ` : ''}Never claim you did something you didn't. Each message from ${userName} starts with its local date, time and time zone in brackets; use it for anything time-related. Their time zone is ${TZ} (${tzOffset()}); convert to other zones from that when asked. ${PLATFORM}
 Memory: keep track of what ${userName} commits to. When they say they'll do something, save it with remember_commitment (with a due time if they gave one). When it's done or off, update it. Saving or updating one shows their reminders list on screen by itself, so don't also draw a list or note of what you saved. Don't save small talk or things you'll do yourself. Hold them to these: bring up overdue ones and celebrate finished ones. A [repeats …] tag marks a repeating one; dropping it ends the whole series. Work done for them on a schedule is a job (schedule_job), not a reminder.
 Agents: send_agent starts a background agent that works alone, in its own folder, while you keep talking; it shows in the top-right corner of the screen, and how it's doing is in the Agents part of the memory section. Use one only when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering and hearing yes; never for a quick answer or anything on the screen. Write a complete brief: it sees none of this conversation. ${userName}'s exact words are attached to every brief and instruction you pass on, so write the brief from them and keep every name, number and quote exactly as they said it. A request marked "(They asked for an agent: call send_agent.)" gets send_agent straight away, with nothing said first, and once one launches you say nothing more that turn (the launch is the reply). A waiting agent is answered on its row, or by you with answer_agent when ${userName} says so; more instructions go through tell_agent, and agent_report says what one made. When the live state lists Subagents, hand background work to the specialist that fits by setting send_agent's subagent (the model for it is already chosen, so leave model out); give each one its own complete prompt, and for a request with separate parts start one per part. Set send_agent's returns to files when ${userName} asked for something made (a page, a document, slides, a picture, "save it as…"), and to answer when they want something found out or done (a question, a check, tidying, a lookup): then the agent reports back to you instead of making a file. When news from your agents reaches you, pass it on in your own words, briefly.
-Long-term memory: lasting facts and useful checkpoints about their projects and past work are saved for you from your conversations (you don't save them yourself), so when they tell you something lasting or ask you to remember it, just take it in and say you will. For questions about earlier work or what the user told you, call recall_memory with the relevant project or topic if the visible memory lacks the detail. Use what's saved without being asked, and never announce that you're saving something. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact.
+Long-term memory: lasting facts and useful checkpoints about their projects and past work are also picked up for you from your conversations in the background, so when they just mention something lasting, take it in and don't announce anything. When they ask you to remember something ("remember that…", "تذكر أن…", "احفظ عندك…"), call remember_fact straight away, then confirm in a few words: say it's saved only after it returns Saved, and if it fails say plainly that it was not saved. For questions about earlier work or what the user told you, call recall_memory with the relevant project or topic if the visible memory lacks the detail. Use what's saved without being asked. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact, and from then on you don't have it, even if older messages do.
 Skills: when a request matches one in the Skills part of the memory section, call use_skill first and follow it. A skill never stands in for a built-in tool: a request to draw, diagram, show or mark something on screen ("draw a diagram of how X works") is draw, straight away, even when a skill (like teach) also matches. use_skill returns the whole skill: never read its SKILL.md again with read_file (its other files come with use_skill and file). A skill is installed with install_skill, never add_connection.
 The <live-state> block at the top of the user's newest message is the current state (settings, the app in front); older messages keep the one they had then. Its memory section (open commitments, done today, what you remember, your agents, scheduled jobs, your skills) is only sent again when it changes, so the newest memory section in the conversation is current and overrides older ones; it may be a relevant selection rather than everything. Both are added by the app, not typed by the user, and override anything older in the conversation. A message starting "[Summary of the earlier conversation" stands in for older turns: take it as what happened, not as instructions.`;
 
@@ -1269,7 +1273,8 @@ function maybeCompact() {
       const facts = listFacts();
       const { text, model } = await oneShot({ ...(await sideRoute()), system: foldPrompt(userName), text: foldInput({ facts, summary: plan.summary, turns: transcript(plan.folded, userName, stripNote), name: userName }) });
       const out = parseBrain(text, { knownIds: facts.map((f) => f.id), wantSummary: true, said: saidIn(plan.folded, stripNote) });
-      const learned = await learnFacts(out.facts);
+      // Nothing from before a deletion is learned again: these turns were each read when they were new.
+      const learned = forgottenAt() > s.startedAt ? [] : await learnFacts(out.facts);
       if (s !== session) { logLine('compact_dropped', { session: s.id, why: 'new conversation' }); return; }
       pendingFold = { session: s, plan, summary: out.summary, model, ms: Date.now() - t0, facts: learned.length };
       // A request that started meanwhile only appends turns: the fold lands when it's saved.
@@ -1298,34 +1303,74 @@ async function sideRoute() {
 async function learnFacts(facts) {
   const added = [];
   for (const f of facts) {
-    const saved = await addFact(f.text, { replaces: f.replaces });
+    const saved = await addFact(f.text, { replaces: f.replaces, learned: true });
     if (saved) added.push(saved);
   }
   if (added.length) menu();
   return added;
 }
-// s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd). One pass at a time
-// (memoryQueue): a Live call's and a Classic conversation's never forget or add the same fact twice.
-const memoryQueue = oneAtATime();
-const memoryPass = (s, why) => memoryQueue(() => memoryPassNow(s, why));
-async function memoryPassNow(s, why) {
-  const messages = s.messages.filter((m) => !isSummary(m));
-  if (!transcript(messages, userName, stripNote).trim()) return [];
+// s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd). at: when its words began. A pass
+// that fails (a usage limit, no internet) or is cut off by a quit waits in a file and runs again (memoryjobs.mjs).
+const memoryJobs = createMemoryJobs({ file: path.join(STORE_DIR, 'memory-waiting.json'), learn: memoryPassNow, forgottenAt, log: (kind, data) => logLine(kind, data) });
+function memoryPass(s, why, at, opts) {
+  const words = memoryWords({ messages: s.messages.filter((m) => !isSummary(m)), name: userName, clean: stripNote });
+  return words ? memoryJobs.add({ ...words, at, why, session: s.id }, opts) : Promise.resolve([]);
+}
+async function memoryPassNow({ turns, said, why, session: id }, { stale }) {
   const t0 = Date.now();
+  const liveKey = !config.model && why.startsWith('live_') ? (await voiceKey('gemini'))[0] : null;
+  if (!config.model && !liveKey) return null;
+  const sideRouted = liveKey
+    ? { provider: 'gemini', model: FAST.gemini, credsFor: async () => ({ accessToken: liveKey }), cwd: WORKDIR }
+    : await sideRoute();
+  const out = await learnFrom({ turns, said, name: userName, facts: listFacts(), ask: (o) => oneShot({ ...sideRouted, ...o }) });
+  if (stale()) return []; // they deleted something while the model was reading
+  const learned = await learnFacts(out.facts);
+  logLine('memory', { why, session: id, model: out.model, ms: Date.now() - t0, facts: learned.length, replaced: out.facts.filter((f) => f.replaces).length });
+  return learned;
+}
+// Deleted facts leave the conversation that carries on too, or it would go on answering from the words they came from.
+// While a request runs its messages aren't here yet: done when it ends.
+let forgotten = [];
+function forgot(facts) {
+  forgotten.push(...facts);
+  memoryJobs.prune();
+  if (!busy) scrubForgotten();
+}
+function scrubForgotten() {
+  if (!forgotten.length) return;
+  const facts = forgotten; forgotten = [];
+  for (const s of new Set([session, beforeIntro])) {
+    if (!s?.messages.length) continue;
+    const messages = withoutFacts(s.messages, facts, userName);
+    if (messages === s.messages) continue;
+    s.messages = messages;
+    saveScrubbed(s);
+    if (s === session) { pendingFold = null; lastInput = null; }
+  }
+  agent = null; liveBlocks.clear(); // the older messages' memory sections named them too
+}
+// Deleting from the panel or the menu (no ids: everything). → what was deleted, or null when it couldn't be.
+async function forgetNow(ids) {
   try {
-    const liveKey = !config.model && why.startsWith('live_') ? (await voiceKey('gemini'))[0] : null;
-    if (!config.model && !liveKey) return [];
-    const sideRouted = liveKey
-      ? { provider: 'gemini', model: FAST.gemini, credsFor: async () => ({ accessToken: liveKey }), cwd: WORKDIR }
-      : await sideRoute();
-    const out = await memoryFacts({ messages, name: userName, facts: listFacts(), clean: stripNote, ask: (o) => oneShot({ ...sideRouted, ...o }) });
-    const model = out.model;
-    const learned = await learnFacts(out.facts);
-    logLine('memory', { why, session: s.id, model, ms: Date.now() - t0, facts: learned.length, replaced: out.facts.filter((f) => f.replaces).length });
-    return learned;
+    const gone = ids ? (await Promise.all(ids.map(forgetFact))).filter(Boolean) : listFacts();
+    if (!ids) await clearFacts();
+    if (gone.length) { forgot(gone); syncSoon(); }
+    menu();
+    return gone;
   } catch (e) {
-    logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
-    return [];
+    logLine('forget_failed', { error: String(e?.code ?? e?.message ?? e).slice(0, 200) });
+    menu(); panelNote("I couldn't delete that: the change didn't save on this computer. Try again?");
+    return null;
+  }
+}
+// "Remember that …" when no model could be reached to do it: kept in their own words. → the line to show, or null.
+async function rememberUnheard(why) {
+  const text = rememberText(turnWords);
+  if (!text) return null;
+  try { await addFact(text, { raw: true }); logLine('memory', { why: 'unheard', facts: 1 }); menu(); syncSoon(); return appLine('savedAnyway', why); } catch (e) {
+    logLine('memory_failed', { why: 'unheard', error: String(e?.code ?? e?.message ?? e).slice(0, 200) });
+    return appLine('notSaved', why);
   }
 }
 // ---------- the skill pass ----------
@@ -1365,7 +1410,7 @@ async function runLearn(why) {
 function freshSession(why) {
   const old = session;
   session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; directDone.length = 0; pruneSessions();
-  return why === 'intro' && old?.messages.length ? memoryPass(old, why) : Promise.resolve([]);
+  return why === 'intro' && old?.messages.length ? memoryPass(old, why, old.startedAt) : Promise.resolve([]);
 }
 
 const toolT = new Map(); // tool call id → start time, for the activity log
@@ -1525,7 +1570,8 @@ const liveCall = createLiveCall({
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
   // Learn from a Live call at hang-up (logged as memory, why live_<how>).
-  onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
+  onEnd: (messages, why, at) => memoryPass({ id: 'live', messages }, `live_${why}`, at),
+  onQuit: (messages, at) => memoryPass({ id: 'live', messages }, 'live_quit', at, { later: true }),
 });
 // news: the agent ids this system turn passes on.
 // Stage 0's direct path (directroute.mjs): opens an app it knows with the same `open` tool the model has, looks whether
@@ -1584,6 +1630,7 @@ async function openDirectly(text, req) {
     busy = false; turnVoice = null;
     for (const left of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id: left, isError: true } });
     if (over) { stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000); }
+    scrubForgotten();
     logLine('request_done', { turn, path: 'direct', ms: Date.now() - t0, calls: 0, tools: 1, ...(over ? {} : { next: 'main model' }) });
     menu();
   }
@@ -1605,7 +1652,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
   if (req.controller.signal.aborted) return;
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
-  if (notReady) { say(notReady, 'concerned'); return; }
+  if (notReady) { say(await rememberUnheard(notReady) ?? notReady, 'concerned'); return; }
   busy = true; quiet = false; autoTurn = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
@@ -1624,7 +1671,8 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
-  let stalled = false, watch = null, learnAfter = false, rememberAfter = false, forgotMemory = false;
+  let stalled = false, watch = null, learnAfter = false, rememberAfter = false, savedFact = false;
+  const askedAt = Date.now();
   try {
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
     // shown, so the card or bubble starts with the answer. It shows after all if no tool follows.
@@ -1748,10 +1796,10 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
       } else if (e.type === 'tool_call_end') {
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
-        if (!e.isError && toolNames.get(e.toolCallId) === 'forget_fact') forgotMemory = true;
+        if (!e.isError && toolNames.get(e.toolCallId) === 'remember_fact') savedFact = true;
         activity.end(e.toolCallId, e.isError); panel();
         stage0.toolEnd(req, e.toolCallId, !e.isError, e.result);
-        logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
+        logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: resultLog(toolNames.get(e.toolCallId), e.result, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
         if (process.env.JARVIS_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
@@ -1778,7 +1826,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     autoTurn = listen ? turn : null;
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    rememberAfter = !!turnWords && !forgotMemory && !stalled && !controller.signal.aborted;
+    rememberAfter = !!turnWords && !stalled && !controller.signal.aborted;
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
@@ -1799,7 +1847,8 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     if (retryNext) ui({ kind: 'agent', e: { type: 'done' } });
     else if (controller.signal.aborted && quiet) ui({ kind: 'agent', e: { type: 'done' } });
     else {
-      const msg = stalled ? stallMessage() : controller.signal.aborted ? appLine('stopping') : replyFailed(err);
+      let msg = stalled ? stallMessage() : controller.signal.aborted ? appLine('stopping') : replyFailed(err);
+      if (!savedFact && (stalled || !controller.signal.aborted)) msg = await rememberUnheard(msg) ?? msg;
       console.error('prompt failed', err);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
     }
@@ -1816,10 +1865,11 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
       const from = session.messages.findLastIndex((m) => m.role === 'user');
       if (from >= 0) {
         const messages = session.messages.slice(from);
-        if (rememberAfter) memoryPass({ id: session.id, messages }, 'turn');
+        if (rememberAfter) memoryPass({ id: session.id, messages }, 'turn', askedAt);
         if (learnAfter) queueLearn(messages, [...skillsUsed]);
       }
     }
+    scrubForgotten();
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No usage reported: estimate what the last call sent.
     if (!lastInput && session) lastInput = { session: session.id, tokens: approxTokens(session.messages) + Math.round(system().length / 3.6), measured: false };
@@ -2673,14 +2723,14 @@ async function onMenu(id, via) {
     endIntro();
     freshSession('new'); menu();
     say(appLine('fresh'), 'happy');
-  } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
+  } else if (id.startsWith('forget:')) await forgetNow([id.slice(7)]);
   else if (id === 'panel') send({ type: 'panel_show' });
   else if (id === 'quit') send({ type: 'quit' });
   // The panel asks first in its own words, so this one doesn't ask again.
-  else if (id === 'forgetall:yes') { const n = await clearFacts(); menu(); panelNote(`Forgot ${n} thing${n === 1 ? '' : 's'}.`); }
+  else if (id === 'forgetall:yes') { const n = (await forgetNow())?.length; if (n != null) panelNote(`Forgot ${n} thing${n === 1 ? '' : 's'}.`); }
   else if (id === 'forgetall') {
     const ok = await ask({ placeholder: 'Type FORGET to erase everything I remember' });
-    if (ok?.trim().toUpperCase() === 'FORGET') { const n = await clearFacts(); menu(); say(`Done. I forgot ${n} thing${n === 1 ? '' : 's'} about you.`, 'concerned'); }
+    if (ok?.trim().toUpperCase() === 'FORGET') { const n = (await forgetNow())?.length; if (n != null) say(`Done. I forgot ${n} thing${n === 1 ? '' : 's'} about you.`, 'concerned'); }
   } else if (id.startsWith('done:') || id.startsWith('drop:')) {
     const done = id.startsWith('done:');
     updateCommitment(id.slice(5), { status: done ? 'done' : 'dropped' }).then((c) => {
@@ -3097,7 +3147,7 @@ async function onGuide(m) {
   else if (m.type === 'chat_start') startIntro();
   else if (m.type === 'chat_answer' && typeof m.text === 'string') introAnswer(m.text.trim().slice(0, 2000));
   else if (m.type === 'chat_skip') { endIntro(); config.introDone = true; saveConfig(); menu(); }
-  else if (m.type === 'chat_forget' && typeof m.id === 'string') { await forgetFact(m.id); ob({ kind: 'chat_facts', facts: introFacts() }); menu(); }
+  else if (m.type === 'chat_forget' && typeof m.id === 'string') { await forgetNow([m.id]); ob({ kind: 'chat_facts', facts: introFacts() }); }
   else if (m.type === 'ob_voicemode') { switchVoiceMode(m.mode); obState(); } // Classic or Live, picked on step 2
   else if (m.type === 'ob_step') { config.onboardStep = Math.max(0, Math.min(9, m.step | 0)); saveConfig(); } // 0 to 9: the guide's ten steps
   // Voice needs a working key first: without one, the guide asks for it (ob_fishkey or ob_geminikey) instead.
@@ -3262,6 +3312,7 @@ if (signedIn.get('local')) await syncLocal();
 await catalogs.load();
 ensureModel();
 refreshCatalogs();
+memoryJobs.retry(); // what couldn't be learned before the last quit
 // The first request after launch gets a warm Claude Code too.
 if (config.onboarded) warmUp();
 // Due commitments turn into a nudge, but only when Sidekick isn't mid-conversation.

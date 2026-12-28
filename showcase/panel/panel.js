@@ -462,9 +462,11 @@
     { label: 'Skills', empty: `None yet. Say “remember how to do this” after I've done something.` });
     return { body: [el('div', { className: 'group paged' }, box)], foot: foot(k.length ? el('p', { className: 'usage', textContent: `${k.length} skill${k.length === 1 ? '' : 's'}` }) : null, nav) };
   }
+  // Arabic is found however it was typed: with or without vowel marks and hamzas, ة or ه, ى or ي.
+  const findable = (t) => t.normalize('NFKC').toLowerCase().replace(/[\u0640\u064b-\u065f\u0670]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه');
   function factList() {
-    const f = state.facts, q = ui.q.trim().toLowerCase();
-    const hits = q ? f.filter((x) => x.text.toLowerCase().includes(q)) : f;
+    const f = state.facts, q = findable(ui.q.trim());
+    const hits = q ? f.filter((x) => findable(x.text).includes(q)) : f;
     const { box, nav } = paged('facts', hits, (x) => el('li', { className: 'item mem' },
       el('span', { className: 'text', dir: 'auto', textContent: x.text, title: x.text }),
       el('span', { className: 'row-btns icons' }, iconArmed('x', 'Forget', `forget:${x.id}`, `forget:${x.id}`, `Forget: ${x.text}`))), { label: 'What I remember', empty: q ? `No match for "${ui.q.trim()}".` : EMPTY, id: 'facts-box' });

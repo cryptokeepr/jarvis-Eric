@@ -16,8 +16,9 @@ const SESSION_FILE = /^\d{8}-\d{6}-[a-z0-9]{6}\.json$/;
 const KEEP_SESSIONS = 60;
 
 const chains = new Map();
-/** Atomic JSON write. `backup` keeps the previous version as <file>.bak. */
-export function writeJson(file, data, { backup = false } = {}) {
+/** Atomic JSON write. `backup` keeps the previous version as <file>.bak; 'same' makes the .bak this version too (after
+ *  a deletion, so what was deleted isn't kept there). `strict`: a write that fails rejects instead of only being logged. */
+export function writeJson(file, data, { backup = false, strict = false } = {}) {
   const run = async () => {
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
@@ -28,12 +29,13 @@ export function writeJson(file, data, { backup = false } = {}) {
     } finally {
       await fh.close();
     }
-    if (backup && existsSync(file)) await fs.copyFile(file, `${file}.bak`).catch(() => {});
+    if (backup === true && existsSync(file)) await fs.copyFile(file, `${file}.bak`).catch(() => {});
     await fs.rename(tmp, file);
+    if (backup === 'same') await fs.copyFile(file, `${file}.bak`).catch(() => fs.unlink(`${file}.bak`).catch(() => {}));
   };
   const next = (chains.get(file) ?? Promise.resolve()).then(run, run);
   chains.set(file, next.catch(() => {}));
-  return next.catch((e) => console.error(`[store] write ${path.basename(file)} failed`, e));
+  return next.catch((e) => { console.error(`[store] write ${path.basename(file)} failed`, e); if (strict) throw e; });
 }
 
 /** Resolves once every write queued so far has landed (or failed), so quitting never cuts one off. */
@@ -79,6 +81,34 @@ export async function loadLatestSession() {
   return null;
 }
 
+/** Leaves out every exchange that was about these deleted facts, so a conversation that carries on (also after a restart)
+ *  doesn't bring them back. An exchange goes when it saved or deleted one of them, or its own words (theirs and the
+ *  reply, not what tools read) hold most of a fact's words; a summary loses the sentences that do.
+ *  owner: the user's name, which is in most facts and so says nothing. Returns the same array when nothing matched. */
+export function withoutFacts(messages, facts, owner = '') {
+  const own = stems(owner), wanted = facts.map((f) => ({ id: f.id, words: [...stems(f.text)].filter((w) => !own.has(w)) })).filter((f) => f.words.length);
+  const about = (text) => { const has = stems(text); return wanted.some(({ words: w }) => { const hit = w.filter((x) => has.has(x)).length; return hit >= Math.min(2, w.length) && hit / w.length >= 0.6; }); };
+  const said = (m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => (p.type === 'text' ? p.text : '')).join(' ')).replace(/<live-state>[^]*?<\/live-state>/g, ' ');
+  const groups = [];
+  for (const m of messages) { if (!groups.length || isRequestMsg(m)) groups.push([]); groups.at(-1).push(m); }
+  let changed = false;
+  const out = groups.flatMap((g) => {
+    if (isSummary(g[0])) {
+      const body = g[0].content.slice(SUMMARY_HEAD.length), kept = body.split(/(?<=[.!?؟\n])\s+/).filter((t) => !about(t)).join(' ');
+      if (kept.length < body.trim().length && about(body)) { changed = true; return [{ ...g[0], content: `${SUMMARY_HEAD}\n${kept.trim()}` }, ...g.slice(1)]; }
+      return g;
+    }
+    const calls = new Set(g.flatMap((m) => (m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((p) => p.type === 'tool_call' && /(?:^|__)(?:remember_fact|forget_fact|recall_memory)$/.test(p.name)).map((p) => p.id) : [])));
+    const byId = g.some((m) => m.role === 'tool' && m.content.some((r) => calls.has(r.toolCallId) && wanted.some((f) => textOfResult(r.content).includes(f.id))));
+    if (!byId && !about(g.filter((m) => m.role !== 'tool').map(said).join(' '))) return g;
+    changed = true;
+    return [];
+  });
+  return changed ? out : messages;
+}
+
+/** Saves a conversation that has just lost exchanges, even when none are left (else the old copy would come back). */
+export const saveScrubbed = (s) => writeJson(path.join(SESSIONS, `${s.id}.json`), s);
 export const saveSession = (s) => (s?.messages.length ? writeJson(path.join(SESSIONS, `${s.id}.json`), s) : Promise.resolve());
 
 /** Keeps the newest sessions. Only touches files this module names, in this folder. */
@@ -246,6 +276,8 @@ const loadMemory = () => {
   return memory;
 };
 const saveMemory = () => (memoryReadOnly ? Promise.resolve() : writeJson(MEMORY, memory, { backup: true }));
+// Facts are only called saved or forgotten once the file is written: this one rejects when it can't be.
+const saveFacts = (backup = true) => (memoryReadOnly ? Promise.reject(new Error('memory here was written by a newer Jarvis')) : writeJson(MEMORY, memory, { backup, strict: true }));
 
 /**
  * Due time → ms, or null for none, or undefined if unreadable. Accepts local times
@@ -485,37 +517,72 @@ export const listFacts = () => loadMemory().facts.slice();
 
 const normalizeMemory = (text) => String(text).normalize('NFKC').toLowerCase()
   .replace(/[\u0640\u064b-\u065f\u0670]/g, '')
-  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي');
-const factKey = (text) => normalizeMemory(text).replace(/[^\p{L}\p{N} ]/gu, '');
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+  .replace(/[٠-٩۰-۹]/g, (d) => d.charCodeAt(0) & 15);
+const noArticle = (w) => w.replace(/^[وف]?(?:[بك]?ال|لل)(?=\p{L}{3})/u, '');
+// The words in order, without the article, vowel marks, spelling variants and punctuation. Signs that change what is
+// meant stay (3.5 is not 35, C++ is not C).
+const factWords = (text) => normalizeMemory(text).match(/-?\p{N}+(?:[.,:/]\p{N}+)*|[\p{L}\p{N}]+[+#]*/gu)?.map(noArticle) ?? [];
+const factKey = (text) => factWords(text).join(' ');
 
-/** Saves a fact, merging duplicates or updating an existing note by id in one write. */
-export async function addFact(text, { replaces } = {}) {
+/** Saves a fact, merging duplicates or updating an existing note by id in one write. Rejects, with memory as it was, when
+ *  it couldn't be written. learned: picked up in the background, so one that adds no word to a saved fact is left out
+ *  (null). raw: their own words, kept while the model couldn't be reached; the model's wording of it takes its place. */
+export async function addFact(text, { replaces, learned = false, raw = false } = {}) {
   const t = String(text).trim().replace(/\s+/g, ' ').slice(0, 240);
   const key = factKey(t);
   const facts = loadMemory().facts;
-  const old = replaces ? facts.find((f) => f.id === replaces) : null;
+  if (!key) return null;
+  let old = replaces ? facts.find((f) => f.id === replaces) : null;
   if (replaces && !old) return null;
   const same = facts.find((f) => f !== old && factKey(f.text) === key);
+  if (learned && !old && !same) {
+    const mine = factWords(t);
+    if (facts.some((f) => { const has = new Set(factWords(f.text)); return mine.every((w) => has.has(w)); })) return null;
+  }
+  if (!old && !same && !raw) old = facts.find((f) => f.raw && sameThing(f.text, t)) ?? null;
+  const before = facts.slice(), was = (same ?? old) && { ...(same ?? old) };
   const fact = same ?? old ?? { id: newId('f'), text: t, createdAt: Date.now() };
   if (!same && !old) facts.push(fact);
   if (old && same) facts.splice(facts.indexOf(old), 1);
-  if (old && !same) fact.text = t;
+  if (old && !same) { fact.text = t; delete fact.raw; }
+  if (raw && !same) fact.raw = true;
   if (same || old) fact.updatedAt = Date.now();
   if (facts.length > FACT_CAP) facts.splice(0, facts.length - FACT_CAP);
-  await saveMemory();
+  try { await saveFacts(old ? 'same' : true); } catch (e) {
+    // As it was, but keeping what another change did meanwhile.
+    if (was) { for (const k of Object.keys(fact)) delete fact[k]; Object.assign(fact, was); }
+    const now = loadMemory().facts, back = before.filter((f) => !now.includes(f));
+    memory.facts = [...back, ...now.filter((f) => was || f !== fact)];
+    throw e;
+  }
   return fact;
 }
 
 // Pick recent facts first, then use word overlap and recency to fill the remaining slots.
 const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
-const words = (text) => new Set(normalizeMemory(text).match(/[\p{L}\p{N}]{3,}/gu)?.filter((w) => !STOP.has(w)) ?? []);
+const STOP_AR = new Set('في من الي على عن مع هو هي هم انا انت اني انه انها ان هذا هذه ذلك تلك التي الذي اللي ما ماذا وش ايش شنو كيف متي اين وين ليش لماذا كم هل كان كانت يكون لي له لها عندي عند قد ثم او بس يا كل تذكر تذكري احفظ قلت لك'.split(' ').map((w) => normalizeMemory(w)));
+// One word as it's looked up: no article, no "my/his/their" ending and no feminine ending, so سيارتي, السيارة and
+// سيارته meet; for English, no plural s.
+const stem = (w) => {
+  const bare = noArticle(w);
+  if (!/\p{Script=Arabic}/u.test(bare)) return bare.replace(/(?<=\p{L}{3}[^s])s$/u, '');
+  return bare.replace(/(?<=\p{L}{3})(?:ها|هم|هن|كم|نا|ني|ي|ك|ه)$/u, '').replace(/(?<=\p{L}{3})[تها]$/u, '');
+};
+const stems = (text) => new Set(normalizeMemory(text).match(/[\p{L}\p{N}]+/gu)?.filter((w) => (w.length > 2 || /\p{N}/u.test(w)) && !STOP.has(w) && !STOP_AR.has(w)).map(stem) ?? []);
+// Their own words and the model's note about the same thing: most of the shorter one's words are in the other, numbers alike.
+function sameThing(a, b) {
+  const A = stems(a), B = stems(b), num = (s) => [...s].filter((w) => /\p{N}/u.test(w)).sort().join(' ');
+  const hit = [...A].filter((w) => B.has(w)).length;
+  return hit >= 2 && hit / Math.min(A.size, B.size) >= 0.6 && num(A) === num(B);
+}
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
-  const ctx = words(context), byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
+  const ctx = stems(context), byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
   const chosen = new Set(byNew.slice(0, Math.min(8, Math.floor(limit / 2))).map((f) => f.id));
   const scored = facts.filter((f) => !chosen.has(f.id)).map((f) => {
-    let hit = 0; for (const w of words(f.text)) if (ctx.has(w)) hit++;
+    let hit = 0; for (const w of stems(f.text)) if (ctx.has(w)) hit++;
     return { f, score: hit * 10 + ((f.usedAt ?? f.updatedAt ?? f.createdAt) / 1e12) };
   }).sort((a, b) => b.score - a.score);
   for (const { f } of scored) { if (chosen.size >= limit) break; chosen.add(f.id); }
@@ -528,18 +595,36 @@ export function touchFacts(ids) {
   for (const f of loadMemory().facts) if (set.has(f.id)) f.usedAt = now;
 }
 
+/** When a fact was last deleted (ms, 0: never). Nothing said before it is learned from any more, or a deleted fact would
+ *  come back from the words it was first learned from. */
+export const forgottenAt = () => loadMemory().forgottenAt ?? 0;
+async function dropFacts(gone) {
+  const m = loadMemory(), before = m.facts.slice(), at = m.forgottenAt;
+  m.facts = m.facts.filter((f) => !gone.includes(f)); m.forgottenAt = Date.now();
+  try { await saveFacts('same'); } catch (e) {
+    m.facts = [...before, ...m.facts.filter((f) => !before.includes(f))];
+    if (at === undefined) delete m.forgottenAt; else m.forgottenAt = at;
+    throw e;
+  }
+  // The copy sync keeps from before its last change.
+  const copy = path.join(DIR, 'memory.before-sync.json');
+  if (existsSync(copy)) {
+    const c = readJson(copy), ids = new Set(gone.map((f) => f.id));
+    if (Array.isArray(c?.facts)) await writeJson(copy, { ...c, facts: c.facts.filter((f) => !ids.has(f.id)) });
+  }
+}
+
+/** Both reject, with nothing deleted, when it couldn't be written. */
 export async function clearFacts() {
-  const n = loadMemory().facts.length;
-  memory.facts = [];
-  await saveMemory();
-  return n;
+  const gone = loadMemory().facts.slice();
+  if (gone.length) await dropFacts(gone);
+  return gone.length;
 }
 
 export async function forgetFact(id) {
-  const facts = loadMemory().facts, i = facts.findIndex((f) => f.id === id);
-  if (i < 0) return null;
-  const [f] = facts.splice(i, 1);
-  await saveMemory();
+  const f = loadMemory().facts.find((x) => x.id === id);
+  if (!f) return null;
+  await dropFacts([f]);
   return f;
 }
 

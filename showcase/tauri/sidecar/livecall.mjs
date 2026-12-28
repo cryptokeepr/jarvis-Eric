@@ -47,9 +47,10 @@ const frameLevel = (data) => {
  * the way Classic starts one per message (per-turn Allows, freshness and the hold after send_agent). onEnd(messages,
  * why): at hang-up, what was said in the call as conversation messages (brain.mjs transcript's shape: his words, hers,
  * the tools and what they returned), for the memory pass Classic runs when a conversation ends; only when he said
- * enough (MIN_LEARN_CHARS), and never when the app quits.
+ * enough (MIN_LEARN_CHARS). startedAt: when the call began. When the app quits, onQuit(messages, startedAt) instead: a
+ * pass would be cut off, so they are only kept for the next launch.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now }) {
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onQuit = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now }) {
   let brain = null, call = 0, capturing = false, opening = false;
   let ready = false, pending = []; // ready: the call is up; pending: crops waiting for it
   let turn = null; // her reply on screen: { shown, speech }
@@ -62,7 +63,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   const held = new Map(); // id → { segs: [ui message], answered, timer }
   // The call's words, for the memory pass at hang-up. A caption is the whole turn so far; kept: how much of it is in
   // messages already (a tool call keeps his words up to it, so his turn comes before the tool it led to).
-  let messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+  let startedAt = 0, messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
   const keep = (who) => {
     const w = words[who], t = w.text.slice(w.kept).trim();
     w.kept = w.text.length;
@@ -203,8 +204,10 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     // Quitting cuts a pass off at exit (maybe after forgetting a fact, before adding its replacement); a call where he
     // said under ~20 characters ("Hey", "Stop") has nothing to learn.
     const heard = said.filter((m) => m.role === 'user').reduce((n, m) => n + m.content.length, 0);
-    if (why !== 'quit' && heard >= MIN_LEARN_CHARS) {
-      try { Promise.resolve(onEnd(said, why)).catch((err) => console.error('[live] memory pass', err?.message)); } catch (err) { console.error('[live] memory pass', err?.message); }
+    if (heard < MIN_LEARN_CHARS) return true;
+    if (why === 'quit') onQuit(said, startedAt);
+    else {
+      try { Promise.resolve(onEnd(said, why, startedAt)).catch((err) => console.error('[live] memory pass', err?.message)); } catch (err) { console.error('[live] memory pass', err?.message); }
     }
     return true;
   }
@@ -236,6 +239,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       opening = false;
       brain = b;
       stats = newStats();
+      startedAt = now();
       messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
       log('live_start', {});
       await b.start();

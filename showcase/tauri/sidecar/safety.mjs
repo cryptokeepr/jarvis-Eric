@@ -93,6 +93,8 @@ export function redactArgs(name, args = {}) {
   if (name === 'act_in_app') return { ...args, steps: Array.isArray(args.steps) ? args.steps.map((s) => (['type', 'set', 'fill'].includes(s?.do) ? { ...s, text: len(s.text) } : s)) : args.steps == null ? [] : `[${typeof args.steps}, ${len(typeof args.steps === 'string' ? args.steps : JSON.stringify(args.steps)).slice(1)}` };
   if (name === 'write_file') return { path: args.path, content: len(args.content) };
   // What goes to a connected app, a skill's steps and a job's brief can hold their words too.
+  if (name === 'remember_fact') return { ...args, text: len(args.text) };
+  if (name === 'recall_memory') return { ...args, query: len(args.query) };
   if (name === 'use_connection') return { ...args, args: len(args.args) };
   if (name === 'save_skill') return { ...args, steps: len(args.steps) };
   if (name === 'schedule_job') return { ...args, brief: len(args.brief) };
@@ -100,6 +102,10 @@ export function redactArgs(name, args = {}) {
 }
 /** A tool call's 'tool' line in the activity log, the same for Classic and Live: its arguments through redactArgs. */
 export const toolLog = ({ turn, id, name, args }) => ({ turn, id, name, args: redactArgs(name, args ?? {}) });
+
+/** What a finished tool returned, for the log: what is remembered about them stays out of it (a deleted note would
+ *  live on there). */
+export const resultLog = (name, result, max = 400) => (/(?:^|__)recall_memory$/.test(name ?? '') ? `[${String(result ?? '').length} chars]` : String(result ?? '').replace(/\s+/g, ' ').slice(0, max));
 
 /** read_file / list_files / search_files. Returns { level, reason, path }. */
 export function checkRead(p, home, { recursive = false } = {}) {
