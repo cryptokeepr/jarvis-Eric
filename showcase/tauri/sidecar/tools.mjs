@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
+import { installedApps, longerNames } from './apps.mjs';
 import { WINDOW_NOW } from './loopguard.mjs';
 import { classicContext } from './requests.mjs';
 import { destination, isHome, namedProfile, searches, SITES, siteIn, siteOf, tabLines, tabQuestion, tabsFor, unclearSearch } from './tabs.mjs';
@@ -393,6 +394,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // ---------- which tab, whose profile (tabs.mjs) ----------
   // The user's own words for this request: Live passes a way to read them (they're still being written down), Classic
   // keeps them on the request.
+  let longerAsked = ''; // the app and words `open` last asked about (apps.mjs)
   const saidIn = (ctx) => String((typeof ctx?.said === 'function' ? ctx.said() : ctx?.said) ?? classicContext.getStore()?.text ?? '');
   // In a call the model can act before its own transcript has caught up: give the words a moment to stop growing.
   async function settledWords(ctx) {
@@ -1351,6 +1353,14 @@ A drawing stays until the user clears it or the window changes; your next drawin
         allowed(checkOpen(t, HOME, { executable: isFile }));
         const there = await openSite(t, ctx);
         if (there) return there;
+        // Two apps by nearly one name: the one with the words they said, asked for once, before the wrong one opens.
+        const named = process.platform === 'darwin' && !/[/\\:]/.test(t) && !/^[~.]/.test(t);
+        const longer = named ? longerNames(t, await installedApps(), saidIn(ctx)) : [];
+        const meant = longer.find((x) => x.said), asked = `${t}|${saidIn(ctx)}`;
+        if (meant && longerAsked !== asked) {
+          longerAsked = asked;
+          throw beforeRunning(`Nothing was opened yet: "${t}" and "${meant.app}" are both installed, and ${userName}'s words fit "${meant.app}". Open that one, unless they said they don't want it; then call open with "${t}" again.`);
+        }
         agentChangesScreen();
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
@@ -1367,7 +1377,8 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
         if (lastShot) lastShot.used = true;
-        return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.`;
+        const others = meant ? '' : longer.map((x) => `"${x.app}"`).join(', ');
+        return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.${others ? ` ${others} ${longer.length > 1 ? 'are' : 'is'} installed too, in case they correct you.` : ''}`;
       },
     },
     {
