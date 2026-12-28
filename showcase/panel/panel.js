@@ -904,13 +904,30 @@
     ['es-ES', 'Español · Spanish'], ['fr-FR', 'Français · French'], ['de-DE', 'Deutsch · German'], ['it-IT', 'Italiano · Italian'],
     ['pt-BR', 'Português · Portuguese'], ['ja-JP', '日本語 · Japanese'], ['ko-KR', '한국어 · Korean'], ['zh-CN', '中文 · Chinese'], ['hi-IN', 'हिन्दी · Hindi']];
   const SPEAK_ONLINE = 'This language goes to Apple\'s servers. Add it under Dictation in System Settings to keep it on this Mac.';
+  // What writes down what I say in Classic (macOS): Apple, or Cohere Transcribe on this Mac once its model is downloaded.
+  function hearPicker(v) {
+    const h = v.hear;
+    if (!h) return null;
+    const cohere = h.engine === 'cohere', line = (text, role) => el('p', { className: 'why wrap', ...(role ? { role } : {}), textContent: text });
+    const links = (...a) => el('div', { className: 'links' }, ...a);
+    return el('div', { className: 'reveal', 'data-anim': 'hear' },
+      el('p', { className: 'sub', textContent: 'Hear with' }),
+      picks('Hear with', [['apple', 'Apple'], ['cohere', 'Cohere']], h.engine, (x) => act(`hear:${x}`), 'hear'),
+      line(cohere ? 'Understands languages mixed in one sentence. Your voice stays on this Mac.' : 'Hears one language at a time, the one under Speak in.'),
+      !cohere ? (h.status === 'ready' ? links(link(`Delete Cohere’s download (${h.size})`, () => act('hear_remove'), { k: 'hear_remove' })) : null)
+        : h.status === 'ready' ? (h.trouble ? line(`Cohere missed a take: ${h.trouble}. Apple is the backup.`, 'status') : null)
+          : [line(h.status === 'downloading' ? `Downloading… ${h.pct}%. Apple hears you until it’s done.` : `${h.error || 'Needs a one-time download.'} Apple hears you until then.`, 'status'),
+            links(h.status === 'downloading' ? link('Stop', () => act('hear_stop'), { k: 'hear_stop' })
+              : link(`${h.error ? 'Try again' : 'Download'} (${h.size})`, () => act('hear_get'), { k: 'hear_get' }))]);
+  }
   // The Speak in select, shown on a Mac while voice control is on, with the online hint under it when it applies.
   function speakPicker(v) {
     const lang = v.lang ?? 'auto';
-    const online = v.langOnline === true || (['ar-SA', 'he-IL'].includes(lang) && v.langOnline == null);
+    const cohere = v.hear?.engine === 'cohere' && v.hear.status === 'ready'; // then nothing goes to Apple's servers
+    const online = !cohere && (v.langOnline === true || (['ar-SA', 'he-IL'].includes(lang) && v.langOnline == null));
     return el('div', { className: 'reveal', 'data-anim': 'speakin' },
       el('p', { className: 'sub', textContent: 'Speak in' }),
-      el('p', { className: 'why wrap', textContent: 'The language you talk to me in.' }),
+      el('p', { className: 'why wrap', textContent: cohere ? 'Cohere works out the language itself. This is for Apple, its backup.' : 'The language you talk to me in.' }),
       el('span', { className: 'px field select' },
         el('select', { 'aria-label': 'Language I speak', 'data-k': 'speechlang', on: { change: (e) => act(`speechlang:${e.target.value}`) } },
           SPEAK_LANGS.map(([code, label]) => el('option', { value: code, textContent: label, dir: 'auto', selected: code === lang })))),
@@ -944,6 +961,7 @@
         v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
+        v.mac && v.on ? hearPicker(v) : null,
         v.mac && v.on ? speakPicker(v) : null,
         replyPicker(v))
       : group(null, 'When the mic opens without a key.', null,
@@ -1466,7 +1484,7 @@
       fallbacks: { on: true, slots: ['gemini:gemini-3.8-flash', ''], limited: [{ label: 'Claude', until: at + 40 * 60e3 }], using: 'gemini:gemini-3.8-flash' },
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
-      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', reply: '', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
+      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', reply: '', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', hear: { engine: 'apple', status: 'missing', pct: 0, size: '528 MB', error: '', trouble: '' }, download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
@@ -1528,6 +1546,7 @@
       if (id === 'backups') { s.fallbacks.on = !s.fallbacks.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('effort_')) { const at = id.indexOf(':'); s.efforts[id.slice(7, at)] = id.slice(at + 1); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && ['autolisten', 'listenevery'].includes(id)) { const k = id === 'autolisten' ? 'autoListen' : 'listenEvery'; s.voice[k] = !s.voice[k]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (s.voice?.hear && id.startsWith('hear:')) { s.voice.hear.engine = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('speechlang:')) { s.voice.lang = id.slice(11); s.voice.langOnline = ['ar-SA', 'he-IL'].includes(s.voice.lang) ? true : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('replylang:')) { s.voice.reply = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

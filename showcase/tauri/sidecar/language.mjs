@@ -51,6 +51,8 @@ const LINES = {
   doneAgain: [(text, when) => `Done: ${text}. See you again ${when}!`, (text, when) => `تم: ${text}. الموعد الجاي: ${when}.`],
   reminder: [(text) => `Reminder: ${text}`, (text) => `تذكير: ${text}`],
   unclear: [() => "I heard you but couldn't make out the words. Try again a little closer to the mic?", () => 'سمعتك بس ما فهمت الكلام. تعيدها وأنت أقرب للمايك؟'],
+  hearBackup: [() => 'Cohere couldn’t take that down, so I used Apple’s version. The Listening page says why.', () => 'Cohere ما قدر يكتب كلامك، فاستخدمت Apple. السبب في صفحة Listening.'],
+  hearFailed: [() => 'Cohere couldn’t take that down. The Listening page says why, and you can switch to Apple there.', () => 'Cohere ما قدر يكتب كلامك. السبب في صفحة Listening، وتقدر ترجع لـApple منها.'],
   unheard: [(how) => `I didn't hear anything. ${how}.`, () => 'ما سمعت شي. جرّب مرة ثانية.'],
   voiceOn: [() => 'Voice is on. This is how I sound.', () => 'الصوت شغال. هذا صوتي.'],
   savedAnyway: [(why) => `${why} I did save what you asked me to remember, in your own words.`, (why) => `${why} لكن حفظت اللي طلبت مني أتذكره، بكلامك كما هو.`],

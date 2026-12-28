@@ -9,6 +9,11 @@ commands and JSON, over Win32, UI Automation and Windows OCR). Only hands-win's 
 `cargo test` there runs its checks anywhere; `jarvis-hands --smoke` drives Notepad on a real Windows desktop (CI).
 From a Mac, `cargo xwin check --target x86_64-pc-windows-msvc` type-checks the Windows code with the real SDK.
 
+On macOS, `src-tauri/build-hear.sh` (run by `build.sh`) makes `jarvis-hear`, which runs the optional Cohere speech model
+for Classic takes (Listening page, `sidecar/hearing.mjs`, `voice/hearing.swift`). It ships in `Resources/hear` with
+transcribe.cpp's libraries and is signed there with `Hear.entitlements`, which no other program gets.
+`jarvis-voice --test-hear` runs its checks; `--test-hear <model.gguf> <recording>` writes a recording down.
+
 Linux (beta) uses the same voice helper (`voice-win` builds for Linux too: ALSA mic, talk keys over X11, and a
 `toggle` command for `jarvis --talk` on Wayland) and no hands helper. Its shell code is `src-tauri/src/linux.rs`:
 every window is an X11 window (`GDK_BACKEND=x11` on Wayland, through XWayland), the overlay lets clicks through by

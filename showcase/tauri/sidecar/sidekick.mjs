@@ -40,6 +40,7 @@ import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } fro
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, ReplyStream, ThoughtFilter } from './reply.mjs';
+import { createHearing, HEAR_ENGINES } from './hearing.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
@@ -152,6 +153,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
+  hearEngine: 'apple', // what writes down Classic takes (macOS): 'apple', or 'cohere' (a model on this Mac, hearing.mjs)
   replyLang: '', // the language I answer in, whatever they speak: 'en-US', 'ar-SA', or '' for the same as speechLang
   tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
@@ -2592,6 +2594,7 @@ function panelState() {
       on: !!config.voice, lang: speechLangId(), reply: REPLY_LANGS.includes(config.replyLang) ? config.replyLang : '', langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
+      hear: hearing?.state() ?? null,
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
     decision: decisionState(),
@@ -2611,8 +2614,11 @@ let langInfo = null; // what the voice helper settled on for it: { id, engine, o
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
 const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+// Cohere Transcribe for Classic takes (macOS); null elsewhere. A download that ends or a file that goes tells the helper.
+const hearing = MAC ? createHearing({ config: () => config, log: (e) => logLine('hear_model', e), onChange: (what) => { if (what === 'config') voiceConfig(); panel(); } }) : null;
+let hearFailedAt = 0;
 const voiceConfig = () => {
-  send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
+  send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', hear: hearing?.file() ?? '', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
   send({ type: 'pill', on: notchMode() === 'off' });
 };
@@ -2669,12 +2675,19 @@ function onVoice(m) {
   else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
+  // Cohere wrote a take down, or couldn't: said the first time, with why; the Listening page keeps showing it.
+  else if (m.type === 'voice_hear' && hearing) {
+    if (!m.ok) { logLine('hear_failed', { reason: String(m.reason ?? ''), backup: !!m.backup }); if (!m.backup) hearFailedAt = Date.now(); }
+    if (hearing.took({ ok: !!m.ok, reason: String(m.reason ?? '') }) || (!m.ok && !m.backup)) say(appLine(m.backup ? 'hearBackup' : 'hearFailed'), 'concerned');
+  }
   else if (m.type === 'voice_error') {
     if (m.code === 'live_mic') {
       if (m.reason === 'permission') openUrl(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
       if (m.message) problem('hearing', `live_mic: ${m.message}`);
       return liveCall.fail(m.reason === 'permission' ? 'mic_permission' : 'mic', m.reason);
     }
+    // Already told that Cohere couldn't take it down: it isn't that nothing was said.
+    if (m.code === 'nothing_heard' && Date.now() - hearFailedAt < 3000) { if (snap) snap.waitingVoice = false; return; }
     if (m.code === 'nothing_heard' && snap) { snap.waitingVoice = false; return; }
     if (m.code === 'model_missing') startVoiceDownload();
     else if (m.code === 'permission' && !MAC) {
@@ -2785,6 +2798,11 @@ async function onMenu(id, via) {
     if (!SPEECH_LANGS.includes(lang)) return;
     config.speechLang = lang; langInfo = null; saveConfig(); voiceConfig(); replyLangChanged();
   }
+  // What writes takes down. Picking Cohere downloads nothing: that's its own button, with the size on it.
+  else if (id.startsWith('hear:') && hearing && HEAR_ENGINES.includes(id.slice(5))) { config.hearEngine = id.slice(5); saveConfig(); voiceConfig(); menu(); }
+  else if (id === 'hear_get') hearing?.get();
+  else if (id === 'hear_stop') hearing?.stop();
+  else if (id === 'hear_remove') await hearing?.remove();
   // The language I answer in ('' = the same as they speak), whatever language I hear.
   else if (id.startsWith('replylang:')) {
     const lang = id.slice(10);

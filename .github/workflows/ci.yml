@@ -78,6 +78,7 @@ jobs:
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-wake
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-snap
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-clicks
+          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-hear
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-chord
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-mics
           src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-livemic

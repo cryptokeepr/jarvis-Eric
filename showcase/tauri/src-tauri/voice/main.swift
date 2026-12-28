@@ -620,6 +620,8 @@ final class Voice {
     var wakeHold = false {
         didSet { if wakeOn && wakeHold != oldValue { wakeLog(wakeHold ? "paused while Jarvis answers" : "resumed") } }
     }
+    // Seconds loud enough to be speech in this take: with the speech model on, Apple's words may never come.
+    private var takeLoud = 0.0, takeLevelAt = 0.0
     private var wakeLoud = 0.0, wakeLevelAt = 0.0 // seconds loud enough to be speech in this wake window
     private var wakeCooldownUntil = 0.0, wakeRetryAt = 0.0, wakeAt = 0.0
     private var wakeStartedAt = 0.0, wakeDrops = 0 // wake listening that keeps stopping soon after it starts (backOffWake)
@@ -938,7 +940,12 @@ final class Voice {
             if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; return }
             let quiet = now - max(heardAt, voiceAt)
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
-            if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish() }
+            let hearing = HearHelper.shared.model != nil
+            if Self.spokeUnread(model: hearing, words: !best.isEmpty, loud: takeLoud) {
+                // The model reads the take once it's over, so sound alone has to end it: a pause, or 15 s of steady noise.
+                if quiet > Self.pauseEnds { end("pause, by sound"); finish() } else if now - listenAt > 15 { end("steady sound, no words"); finish() }
+            }
+            else if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish() }
             else if best.isEmpty && now - listenAt > nothingWait { end("nothing heard"); cancel() }
             else if now - listenAt > Self.maxSession { end("max length"); finish() }
         case .finishing:
@@ -963,6 +970,10 @@ final class Voice {
         if liveOpened { emit(["type": "live_cancel"]) }
         cancel(); blocked = true
     }
+
+    /// A hands-free take the speech model will read, where something was said but Apple made no words of it (it hears one
+    /// language at a time).
+    static func spokeUnread(model: Bool, words: Bool, loud: Double) -> Bool { model && !words && loud >= 0.6 }
 
     private func end(_ why: String) { log("session end: \(why) after \(String(format: "%.1f", uptime() - listenAt))s, mic boost \(String(format: "%.1f", autoGain.gain))x") }
 
@@ -989,7 +1000,10 @@ final class Voice {
     }
 
     // Whether the recogniser needs Speech Recognition permission: a take's (its speech language decides), or the wake word's.
-    private func needsSpeechPermission(wake: Bool = false) -> Bool { wake ? !useAnalyzer : !takeEngine().analyzer }
+    private func needsSpeechPermission(wake: Bool = false) -> Bool {
+        if !wake && HearHelper.shared.model != nil { return false } // the speech model is ours; Apple only helps if it's allowed
+        return wake ? !useAnalyzer : !takeEngine().analyzer
+    }
 
     private func authorized(wake: Bool = false) -> Bool {
         LiveTest.url != nil || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && (!needsSpeechPermission(wake: wake) || SFSpeechRecognizer.authorizationStatus() == .authorized)
@@ -997,6 +1011,7 @@ final class Voice {
 
     private func showListening(_ mode: String, _ now: Double) {
         listenAt = now; heardAt = now; voiceAt = now
+        takeLoud = 0; takeLevelAt = now
         if !dryRun && rec == nil {
             ensureAuthorized { [weak self] in
                 guard let self, self.phase == .holding || self.phase == .handsFree, self.rec == nil else { return }
@@ -1025,8 +1040,10 @@ final class Voice {
         let tail = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
             guard let self, self.phase == .finishing, self.rec === r else { return }
             self.stopAudio()
+            if r is ModelRecognizer { self.endedVia = "model" }
             r.end()
-            let t = Timer(timeInterval: 2.5, repeats: false) { [weak self] _ in self?.endedVia = "cap"; self?.finalize() }
+            // The speech model has its own limit (ModelRecognizer); this is only behind it.
+            let t = Timer(timeInterval: r is ModelRecognizer ? 40 : 2.5, repeats: false) { [weak self] _ in self?.endedVia = "cap"; self?.finalize() }
             RunLoop.main.add(t, forMode: .common)
             self.finishTimer = t
         }
@@ -1141,6 +1158,14 @@ final class Voice {
         if phase == .wake { wakeLog("listening\(device == nil ? "" : InputDevice.picked() != nil ? " on the picked mic" : " on the built-in mic (the default input is Bluetooth)")") }
     }
 
+    /// The speech model for takes, or nil for Apple's recogniser. Wake listening starts again: the take it may turn into
+    /// is written down by whichever was picked when it started.
+    func setHearModel(_ path: String?) {
+        guard path != HearHelper.shared.model else { return }
+        if phase == .wake { stopWake() }
+        HearHelper.shared.use(path)
+    }
+
     /// Another mic was picked: wake listening, or a mic kept open between takes, starts again on it next time.
     func micChanged() {
         if phase == .wake { stopWake() }
@@ -1196,6 +1221,7 @@ final class Voice {
         if liveMode { stopWake(); wakeCooldownUntil = now + Self.wakeCooldown; emit(["type": "live_wake"]); return }
         // Same mic, same recogniser: what follows the phrase is already the start of the take.
         woke = true
+        HearHelper.shared.warm()
         wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count)
         phase = .handsFree
         chordAt = now
@@ -1251,7 +1277,21 @@ final class Voice {
             let shown = engine.locale?.identifier ?? (engine.analyzer ? "auto" : legacySpeechLocale()?.identifier ?? "auto")
             log("speech: \(engine.analyzer ? "analyzer" : "sfspeech") \(shown)")
         }
-        if #available(macOS 26, *), engine.analyzer { mine = AnalyzerRecognizer(cb, locale: engine.locale) } else { mine = LegacyRecognizer(cb, onDeviceOnly: phase == .wake, locale: engine.locale) }
+        let apple = { [phase] (cb: RecognizerCallbacks, onDevice: Bool) -> Recognizer? in
+            if #available(macOS 26, *), engine.analyzer { return AnalyzerRecognizer(cb, locale: engine.locale) }
+            return LegacyRecognizer(cb, onDeviceOnly: onDevice || phase == .wake, locale: engine.locale)
+        }
+        // In Live mode there are no takes: only the wake word, which stays Apple's.
+        if HearHelper.shared.model != nil && !liveMode {
+            if phase != .wake { HearHelper.shared.warm() }
+            let model = ModelRecognizer(cb, waking: { [weak self] in self?.phase == .wake }, apple: { inner in
+                engine.analyzer || SFSpeechRecognizer.authorizationStatus() == .authorized ? apple(inner, true) : nil
+            }, report: { failure, backup in
+                emit(["type": "hear", "ok": failure == nil, "backup": backup].merging(failure.map { ["reason": $0.reason, "message": $0.message] } ?? [:]) { a, _ in a })
+            })
+            if phase == .wake && !model.hasApple { return nil }
+            mine = model
+        } else { mine = apple(cb, false) }
         return mine
     }
 
@@ -1361,7 +1401,8 @@ final class Voice {
     private func onLevel(_ v: Double) {
         let now = uptime()
         if phase == .wake { if v > 0.2 { wakeLoud += min(0.2, now - wakeLevelAt) }; wakeLevelAt = now }
-        if v > 0.2 { voiceAt = now }
+        if v > 0.2 { voiceAt = now; if phase == .holding || phase == .handsFree { takeLoud += min(0.2, now - takeLevelAt) } }
+        takeLevelAt = now
         if phase == .holding || phase == .handsFree { wave.setLevel(v) }
         guard phase == .holding || phase == .handsFree, now - levelAt >= 0.05 else { return }
         levelAt = now
@@ -1439,6 +1480,70 @@ if args.contains("--test-gain") {
     for c in 0 ..< 2 { for i in 0 ..< 4 { buf.floatChannelData![c][i] = 0.5 } }
     g = AutoGain(); run(g, 0.0003, 50); run(g, 0.003, 50); g.apply(buf, rms: 0.003)
     check("boost applies to every channel and never clips", (0 ..< 2).allSatisfy { c in buf.floatChannelData![c][3] == 1 })
+    exit(bad == 0 ? 0 : 1)
+}
+// --test-hear checks takes for the speech model (hearing.swift); with <model.gguf> <recording> it writes one down
+// through the real helper and prints the words. Exits 1 on a failure.
+if let i = args.firstIndex(of: "--test-hear") {
+    if i + 2 < args.count {
+        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: args[i + 2])) else { print("can't read the recording"); exit(2) }
+        HearHelper.shared.use(args[i + 1])
+        var words = "", mine: ModelRecognizer?
+        mine = ModelRecognizer(RecognizerCallbacks(onText: { words = $0 }, onDone: { emit(["text": words]); mine = nil; exit(words.isEmpty ? 1 : 0) }, onError: { _ in }),
+                               waking: { false }, apple: { _ in nil }, report: { f, _ in if let f { emit(["reason": f.reason, "message": f.message]) } })
+        while let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024), (try? file.read(into: buf)) != nil, buf.frameLength > 0 { mine?.append(buf) }
+        mine?.end()
+        RunLoop.main.run(until: Date() + 60)
+        exit(2)
+    }
+    var bad = 0
+    func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    let quiet = [Float](repeating: 0, count: 16000 * 10), loud = [Float](repeating: 0.1, count: 16000)
+    check("a long quiet start is cut to a second", abs(TakeSound.trimmed(quiet + loud).count - 32000) < 480)
+    check("a short quiet start stays", TakeSound.trimmed(Array(quiet[..<16000]) + loud).count == 32000)
+    check("a quiet recording is left alone", TakeSound.trimmed(quiet).count == quiet.count)
+    let f48 = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!, take = TakeSound()
+    for _ in 0 ..< 100 {
+        let b = AVAudioPCMBuffer(pcmFormat: f48, frameCapacity: 1024)!
+        b.frameLength = 1024
+        for c in 0 ..< 2 { for k in 0 ..< 1024 { b.floatChannelData![c][k] = 0.1 } }
+        take.append(b)
+    }
+    let got = take.take().count
+    check("48 kHz stereo becomes 16 kHz mono (\(got))", abs(got - 102400 / 3) < 200)
+    check("nothing is kept for the next take", take.take().isEmpty)
+    check("a longer take may wait longer, up to 30 s", ModelRecognizer.patience(6) < 8 && ModelRecognizer.patience(60) == 30)
+    check("sound without Apple's words ends a hands-free take for the model", Voice.spokeUnread(model: true, words: false, loud: 1))
+    check("a cough doesn't", !Voice.spokeUnread(model: true, words: false, loud: 0.3))
+    check("with Apple's recogniser it's never sound alone", !Voice.spokeUnread(model: false, words: false, loud: 5))
+    check("a room's noise written as one word over and over is nothing", !ModelRecognizer.isSpeech("Bananas, bananas, bananas, bananas, bananas.") && !ModelRecognizer.isSpeech(" . "))
+    check("words said are kept, a short repeat too", ModelRecognizer.isSpeech("لا لا لا، افتح GitHub") && ModelRecognizer.isSpeech("no, no, no") && ModelRecognizer.isSpeech("5"))
+    // A stand-in for Apple's recogniser, and a model that isn't there: Apple's words are used and the reason is given.
+    final class Fake: Recognizer {
+        let cb: RecognizerCallbacks, text: String
+        init(_ cb: RecognizerCallbacks, _ text: String) { self.cb = cb; self.text = text }
+        func append(_ buffer: AVAudioPCMBuffer) {}
+        func end() { DispatchQueue.main.async { if !self.text.isEmpty { self.cb.onText(self.text) }; self.cb.onDone() } }
+        func cancel() {}
+    }
+    func backup(_ said: String, _ model: String) -> (words: String, reason: String?, backup: Bool, dones: Int) {
+        HearHelper.shared.use(model)
+        var words = "", reason: String?, stood = false, dones = 0
+        let r = ModelRecognizer(RecognizerCallbacks(onText: { words = $0 }, onDone: { dones += 1 }, onError: { _ in }), waking: { false },
+                                apple: { Fake($0, said) }, report: { reason = $0?.reason; stood = $1 })
+        let b = AVAudioPCMBuffer(pcmFormat: f48, frameCapacity: 48000)!
+        b.frameLength = 48000
+        r.append(b); r.end()
+        let until = Date() + 6
+        while dones == 0 && Date() < until { RunLoop.main.run(until: Date() + 0.05) }
+        RunLoop.main.run(until: Date() + 0.2)
+        r.cancel()
+        return (words, reason, stood, dones)
+    }
+    let a = backup("open notes", "/nowhere/model.gguf")
+    check("no model file: Apple's words stand in, once, and it says why", a.words == "open notes" && a.reason == "model" && a.backup && a.dones == 1)
+    let n = backup("", "/nowhere/other.gguf")
+    check("and with no words from Apple the take still ends", n.words.isEmpty && n.reason == "model" && !n.backup && n.dones == 1)
     exit(bad == 0 ? 0 : 1)
 }
 // --test-wake checks the wake phrase matcher on transcripts the recogniser could write; exits 1 on a failure.
@@ -1763,6 +1868,8 @@ Thread.detachNewThread {
         case "mute": if let on = msg["on"] as? Bool { DispatchQueue.main.async { OutputMute.enabled = on; if !on { OutputMute.end() } } }
         // The speech language for takes: a locale id such as "ar-SA", or "auto" / "" for the Mac's own languages.
         case "lang": let id = msg["id"] as? String ?? ""; DispatchQueue.main.async { voice.setSpeechLang(id) }
+        // The speech model that writes takes down ("" = Apple's recogniser).
+        case "hear": let m = msg["model"] as? String ?? ""; DispatchQueue.main.async { voice.setHearModel(m.isEmpty ? nil : m) }
         // The panel's mic picker: the list, and a pick (a UID from it; none or "" is automatic).
         case "mics": DispatchQueue.main.async { emit(InputDevice.list()) }
         // Live mode on or off, and the open call's mic stream (livemic.swift).

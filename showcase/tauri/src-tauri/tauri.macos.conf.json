@@ -1,5 +1,8 @@
 {
   "bundle": {
+    "resources": {
+      "binaries/hear/": "hear/"
+    },
     "externalBin": [
       "binaries/jarvis-voice",
       "binaries/jarvis-hands",

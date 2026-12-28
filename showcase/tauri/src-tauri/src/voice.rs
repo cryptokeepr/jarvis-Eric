@@ -331,6 +331,8 @@ fn handle_voice(app: &AppHandle, msg: Value) {
             m["type"] = json!("voice_lang");
             to_sidecar(app, &m);
         }
+        // The on-device speech model wrote a take down, or couldn't (then why).
+        Some("hear") => to_sidecar(app, &json!({ "type": "voice_hear", "ok": msg.get("ok"), "reason": msg.get("reason"), "message": msg.get("message"), "backup": msg.get("backup") })),
         // The mic list, for the panel's picker.
         Some("mics") => {
             let mut m = msg.clone();

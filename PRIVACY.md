@@ -36,7 +36,8 @@ Checking whether it's ready sends it a fixed example sentence, never yours. With
 **GitHub** is used to download a skill when you ask Jarvis to install one
 (the link you gave, or the page it found for it).
 
-**Hugging Face** is used once, on Windows and Linux, to download the speech model.
+**Hugging Face** is used once, on Windows and Linux, to download the speech model. On a Mac it's used only if you pick
+**Cohere** under **Hear with** on the **Listening** page and press Download.
 
 **Wikipedia** is used to fetch photos for photo cards, and websites' `favicon.ico` is fetched for source cards.
 
@@ -59,6 +60,9 @@ Each provider's own privacy policy applies to what is sent to it.
 
 - **macOS:** speech is turned into text on your Mac by Apple's on-device recognizer. On Macs where on-device
   recognition isn't available, Apple's recognizer may use Apple's servers, under Apple's terms.
+- **macOS, with Cohere picked under Hear with (Classic mode):** what you say is turned into text on your Mac by the
+  Cohere Transcribe model. Apple's on-device recognizer runs beside it as a backup, and never through Apple's servers
+  while Cohere is in use. The sound is held in memory for that one take and isn't saved or sent.
 - **Windows and Linux:** speech is turned into text on your computer (Parakeet).
 - The microphone is used only while you hold the talk keys (or, on Linux with Wayland, from your talk shortcut
   until you press it again or pause).
@@ -89,7 +93,7 @@ and stays on your computer:
 | `Data/usage.jsonl`       | token counts and timings only, never content                                       |
 | `Data/jobs.json`         | your scheduled jobs (never synced to another computer)                             |
 | `Data/mcp.json`          | your connections; their keys and tokens are kept with your other keys, not here   |
-| `Data/models/`           | the speech model, on Linux (on Windows it's in `%LOCALAPPDATA%\Jarvis\models`)    |
+| `Data/models/`           | the speech model, on Linux and, if you downloaded Cohere, on a Mac (on Windows it's in `%LOCALAPPDATA%\Jarvis\models`) |
 | `Skills/`                | the skills Jarvis learned or you installed, one folder each with its `SKILL.md`   |
 | `Agents/`                | what background agents made                                                         |
 
