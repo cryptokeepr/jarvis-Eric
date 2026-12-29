@@ -177,6 +177,17 @@ console.log('safety tests: passed');
   console.log('risky click tests: passed');
 }
 
+// A Live call pressed a shop's "ACCEPT ALL" cookies button on its own. Agreeing for them is always asked; saying no isn't.
+{
+  const { isConsentClick } = await import('../safety.mjs');
+  for (const l of ['ACCEPT ALL', 'Accept', 'Accept all cookies', 'Accept cookies', 'Accept & continue', 'I agree', 'Agree and close', 'Allow all', 'Allow all cookies', 'I accept the terms and conditions', 'Yes, I agree',
+    'قبول الكل', 'موافق', 'أوافق', 'قبول جميع ملفات تعريف الارتباط', 'الموافقة على الكل', 'Tout accepter', 'Alle akzeptieren', 'Aceptar todo'])
+    assert.ok(isConsentClick(l), `"${l}" is theirs to agree to`);
+  for (const l of ['Reject all', 'Only necessary', 'Manage cookies', 'Cookie policy', 'Close', 'Allow', 'Acceptance letter', 'Agreements', 'Accepted payments', 'رفض الكل', 'Next', 'Accept Jon as a friend'])
+    assert.ok(!isConsentClick(l), `"${l}" isn't agreeing to cookies or terms`);
+  console.log('consent click tests: passed');
+}
+
 // The activity log never keeps what was typed into forms or files, only its length.
 {
   const { redactArgs } = await import('../safety.mjs');

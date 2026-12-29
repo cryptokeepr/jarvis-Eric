@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { withPrices } from './pageprice.mjs';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { installedApps, longerNames } from './apps.mjs';
@@ -12,7 +13,7 @@ import { WINDOW_NOW } from './loopguard.mjs';
 import { classicContext } from './requests.mjs';
 import { destination, isHome, namedProfile, searches, SITES, siteIn, siteOf, tabLines, tabQuestion, tabsFor, unclearSearch } from './tabs.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isConsentClick, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, barePoint, whichPlace, alsoAt, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -479,11 +480,15 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
-  async function confirm(question, ctx) {
-    if (skipAllow()) return true;
+  async function confirm(question, ctx, { always = false } = {}) {
+    if (skipAllow() && !always) return true; // always: asked whatever Skip Allow says
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal);
     return isYes(answer);
   }
+
+  // Accepting cookies or terms is theirs to decide.
+  const consentAsk = (label, where = '') => `Click "${label}"${where}? It accepts cookies or terms for you.`;
+  const consentNo = (label) => `${userName} said no, so I didn't click "${label}" (nothing after it ran either). Leave that banner, or use its reject or close button.`;
 
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
   async function handsShot(file, t) {
@@ -706,6 +711,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       const words = String(hits[0].text ?? q).trim() || q;
       if (!s.confirmed && isRiskyClick(words) && !(await confirm(`Click "${words}"? It could delete, pay, send or sign out.`, ctx))) {
         throw Object.assign(new Error(`${userName} said no, so I didn't click "${words}" (nothing after it ran either).`), { partial: i > 0 });
+      }
+      if (!s.agreed && isConsentClick(words) && !(await confirm(consentAsk(words), ctx, { always: true }))) {
+        throw Object.assign(new Error(consentNo(words)), { partial: i > 0 });
       }
       const before = err.done ?? plan.steps.slice(0, i).map((x) => x.do);
       let res;
@@ -1056,7 +1064,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: `Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll, or when the user asks to scroll: ${PANE_HELP}{do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.`,
+        description: `Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll, or when the user asks to scroll: ${PANE_HELP}{do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Never accept cookies, terms or a permission for them on your own, by its words or by click_at: if a cookie banner is in the way, press its reject or close button, or ask them. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.`,
         parameters: z.object({
           target: z.string().optional(),
           steps: z.array(z.object({
@@ -1142,6 +1150,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
                 if (key) allowedClicks.keys.add(key);
               }
               s.confirmed = true;
+            }
+            if (label && isConsentClick(label)) {
+              if (!(await confirm(consentAsk(label, appName === 'front' ? '' : ` in ${appName}`), ctx, { always: true }))) throw new Error(consentNo(label));
+              s.agreed = true;
             }
             delete s.label;
           }
@@ -1336,7 +1348,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
       const side = sideSearchFor(await Promise.resolve().then(sideSearch).catch(() => null));
       return side ? side(req) : null;
     }),
-    createWebFetchTool(undefined, { guardUrl: guardFetch }),
+    withPrices(createWebFetchTool(undefined, { guardUrl: guardFetch })),
     {
       name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),

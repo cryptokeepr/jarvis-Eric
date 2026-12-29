@@ -351,6 +351,18 @@ if (HANDS) {
     assert.equal((await call('act_in_app', { target: 'browser', steps: [{ do: 'click_text', text: 'draft' }] })).error, undefined);
     assert.match(allowAsked.at(-1), /Click "Delete draft"/);
     allowAnswer = null;
+    // Accepting cookies is asked even while Allow prompts are skipped (a real call pressed a shop's ACCEPT ALL on its own).
+    fs.writeFileSync(canvasFile, JSON.stringify(['ACCEPT ALL', 'REJECT ALL']));
+    fs.writeFileSync(callLog, ''); allowAsked.length = 0;
+    assert.match((await call('act_in_app', { target: 'browser', steps: [{ do: 'click_text', text: 'ACCEPT ALL' }] })).error ?? '', /Eric said no, so I didn't click "ACCEPT ALL"/);
+    assert.match(allowAsked[0], /Click "ACCEPT ALL".*accepts cookies or terms/);
+    assert.equal(acts().length, 0, 'nothing clicked');
+    assert.equal((await call('act_in_app', { target: 'browser', steps: [{ do: 'click_text', text: 'REJECT ALL' }] })).error, undefined);
+    assert.equal(allowAsked.length, 1, 'turning them down is not asked');
+    allowAnswer = 'Allow';
+    assert.equal((await call('act_in_app', { target: 'browser', steps: [{ do: 'click_text', text: 'ACCEPT ALL' }] })).error, undefined);
+    assert.equal(allowAsked.length, 2, 'asked once a click');
+    allowAnswer = null;
     // A question that appears twice is not guessed at.
     fs.writeFileSync(canvasFile, JSON.stringify(['1. What is my name?', '-', '4. What is my name?']));
     assert.match((await call('act_in_app', { target: 'browser', steps: [{ do: 'click_text', text: 'What is my name?' }] })).error ?? '', /appears 2 times/);
