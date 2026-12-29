@@ -375,4 +375,43 @@ assert.equal(LOOP_LIMIT, 3);
   assert.deepEqual(got, ['failed', 'failed', 'failed', 'failed', 'failed', 'stuck'], 'three free, then two count toward the click_at goal');
 }
 
+// A Live call that kept searching for the same earphones (28 searches in three turns), and scrolled up and down for a
+// picture: both stop within the request, start over with the next one, and are left alone for the operator.
+{
+  const { SCROLL_MESSAGE, SEARCH_ALIKE, SEARCH_MAX, SEARCH_MESSAGE } = await import('../loopguard.mjs');
+  const kit = (goals = true) => {
+    let req = 1; const lines = [];
+    const tools = guardTools(['web_search', 'act_in_app', 'draw'].map((name) => ({ name, execute: async (a) => `Done ${JSON.stringify(a)}\nNow showing: ${Math.random()}` })), { request: () => req, goals, log: (kind, d) => lines.push(d) });
+    const go = (name, args) => tools.find((t) => t.name === name).execute(args, {}).then(() => 'ok', (e) => e.message);
+    return { lines, next: () => { req++; }, search: (query) => go('web_search', { query }), scroll: (direction, more) => go('act_in_app', { target: 'current', steps: [{ do: 'scroll', direction, amount: 500, ...more }] }), click: () => go('act_in_app', { target: 'current', steps: [{ do: 'click_text', text: 'Next' }] }), draw: () => go('draw', {}) };
+  };
+  const all = async (k, qs) => { const out = []; for (const q of qs) out.push(await k.search(q)); return out; };
+  const buds = ['Redmi Buds price', 'Redmi Buds 3 Lite price SAR', 'Redmi Buds 4 Lite price', 'Redmi Buds 4 Lite price in Saudi Riyal', 'Redmi Buds 4 price in dollars', 'Redmi Buds'];
+  const k = kit();
+  const got = await all(k, buds);
+  assert.deepEqual(got.map((x) => x === 'ok'), buds.map((_, i) => i < SEARCH_ALIKE), 'four alike, then no more');
+  assert.equal(got.at(-1), SEARCH_MESSAGE);
+  assert.equal(k.lines.at(-1).reason, 'loop_guard');
+  assert.equal(await k.search('weather in Riyadh tomorrow'), 'ok', 'something else can still be looked up');
+  k.next();
+  assert.equal(await k.search('Redmi Buds price'), 'ok', 'a new request starts over');
+  // Comparing different things isn't a loop.
+  assert.ok((await all(kit(), ['most popular watches in Saudi Arabia 2026', 'Cartier Santos Large price SAR', 'Grand Seiko Shunbun price SAR', 'Rolex Arabic dial price SAR', 'Grand Seiko Shunbun SBGA413 price SAR site:amazon.sa'])).every((x) => x === 'ok'));
+  assert.ok((await all(kit(), ['Rolex', 'Omega', 'Casio', 'Seiko', 'Tissot', 'Citizen'].map((b) => `${b} watch price Saudi Arabia`))).every((x) => x === 'ok'), 'nor is one search per brand');
+  const many = await all(kit(), 'alpha bravo charlie delta echo foxtrot golf hotel india juliet'.split(' '));
+  assert.equal(many.filter((x) => x === 'ok').length, SEARCH_MAX, 'and no more than eight of any kind');
+  assert.deepEqual((await all(kit(), Array.from({ length: 6 }, () => 'سماعات تحت مئة ريال'))).filter((x) => x === 'ok').length, SEARCH_ALIKE, 'in Arabic too');
+  assert.ok((await all(kit(false), buds)).every((x) => x === 'ok'), 'the operator agent is left alone');
+
+  const s = kit();
+  assert.deepEqual([await s.scroll('down'), await s.scroll('up'), await s.scroll('up'), await s.scroll('down')], ['ok', 'ok', 'ok', SCROLL_MESSAGE], 'down, back up, and that is it');
+  assert.equal(await s.scroll('up'), 'ok', 'on the way it was going');
+  assert.equal(await s.scroll('down', { to_end: true }), 'ok', 'a jump to the end is not hunting');
+  await s.scroll('down'); await s.scroll('up'); await s.click();
+  assert.equal(await s.scroll('down'), 'ok', 'after doing something there, scrolling starts over');
+  await s.scroll('up'); s.next();
+  assert.equal(await s.scroll('down'), 'ok', 'and with a new request');
+  const long = kit(); for (let i = 0; i < 12; i++) assert.equal(await long.scroll('down'), 'ok', 'reading on down a page');
+}
+
 console.log('loop guard tests: passed');

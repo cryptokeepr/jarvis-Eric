@@ -20,6 +20,27 @@ export const FAIL_LIMIT = 3;
 // take_screenshot then a stale click_at can't alternate forever. Eric's v0.2.9 Live call needed 2 in one turn.
 export const RAN_NOTHING_FREE = 3;
 export const STUCK_MESSAGE = "these app steps keep failing: stop, take_screenshot once to see what's actually on screen, then either hand it to the operator (send_agent with type operator and a complete brief) or tell the user what's blocking it. No more act_in_app this request.";
+// ponytail: with goals on, web searches in one request: SEARCH_ALIKE much the same, SEARCH_MAX in all. A Live call looked
+// for one brand's earphones 10 ways in one turn, on a paid line; comparing a few different things took it 5.
+export const SEARCH_ALIKE = 4;
+export const SEARCH_MAX = 8;
+export const SEARCH_MESSAGE = "you've searched enough for this request: no more web_search until they speak again. Tell them now what you found, say plainly what you couldn't find, and ask what they'd like next.";
+// Up, down, then up again (or the reverse) in one request, with nothing done in between, is hunting.
+export const SCROLL_MESSAGE = "you've already scrolled both ways here: stop scrolling. If what they want is on screen, use it; if not, tell them you can't find it on this page and ask.";
+const wordsOf = (q) => new Set(String(q ?? '').toLowerCase().replace(/\bsite:\S+/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []);
+// Much the same search: at least half of the shorter one's words are in the other, and one's first word (what it's about,
+// mostly) too, so "Rolex price SAR" after "Omega price SAR" is a comparison.
+const alike = (a, b) => {
+  const n = [...a].filter((w) => b.has(w)).length, [x] = a, [y] = b;
+  return n > 0 && n * 2 >= Math.min(a.size, b.size) && (b.has(x) || a.has(y));
+};
+// Which way a plan of only scrolls goes, up or down; null for anything else, and for a jump to the end.
+const wayOf = (name, args) => {
+  const s = name === 'act_in_app' && Array.isArray(args?.steps) ? args.steps : [];
+  const ways = new Set(s.map((x) => (x?.do === 'scroll' && !x.to_end ? x.direction ?? 'down' : null)));
+  const [way] = ways;
+  return ways.size === 1 && (way === 'up' || way === 'down') ? way : null;
+};
 // A goal: act_in_app's first click, by its text or id, so rewordings of one attempt count as one. Clicks by screenshot
 // pixels (click_at) are one goal, AT, wherever they land.
 const AT = 'act_in_app|@pixels';
@@ -98,11 +119,13 @@ const harmless = (args) => Array.isArray(args?.steps) && args.steps.length > 0 &
 
 /** Wraps each tool's execute in place (tools added later aren't wrapped) and returns the same array. request: the
  *  current request's number (a Classic message or a Live turn); the repeat count starts over with each new one.
- *  goals: also stop failing act_in_app by goal and count (GOAL_LIMIT, FAIL_LIMIT); off for the operator agent, whose
+ *  goals: also stop failing act_in_app by goal and count (GOAL_LIMIT, FAIL_LIMIT), the same web search over and over
+ *  (SEARCH_ALIKE, SEARCH_MAX) and scrolling back and forth; off for the operator agent, whose
  *  whole job is one request. */
 export function guardTools(tools, { log = () => {}, request = () => 0, goals = false } = {}) {
   let last = null; // the latest call that ran in this request: { key, sig, same, req }
   let fails = { req: null, n: 0, by: new Map(), free: 0 }; // failed act_in_app calls this request, in all and by goal
+  let hunt = { req: null, searches: [], target: null, way: null, turns: 0 }; // this request's searches, and its scrolling back and forth
   const lastSig = new Map(); // tool name → its latest result's digest
   for (const t of tools) {
     const run = t.execute;
@@ -113,6 +136,27 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
       if (last?.key === key && last.same >= LOOP_LIMIT && !LOOKS.has(t.name)) {
         log('tool_outcome', { id, name: t.name, ok: false, reason: 'loop_guard', same: last.same });
         throw new Error(LOOP_MESSAGE);
+      }
+      if (goals) {
+        if (hunt.req !== req) hunt = { req, searches: [], target: null, way: null, turns: 0 };
+        if (t.name === 'web_search') {
+          const words = wordsOf(args?.query);
+          if (hunt.searches.length >= SEARCH_MAX || hunt.searches.filter((w) => alike(w, words)).length >= SEARCH_ALIKE) {
+            log('tool_outcome', { id, name: t.name, ok: false, reason: 'loop_guard', searches: hunt.searches.length });
+            throw new Error(SEARCH_MESSAGE);
+          }
+          hunt.searches.push(words);
+        }
+        const way = wayOf(t.name, args), target = String(args?.target ?? 'front').toLowerCase();
+        if (way) {
+          if (hunt.target !== target) Object.assign(hunt, { target, way: null, turns: 0 });
+          if (hunt.way && hunt.way !== way && hunt.turns >= 1) {
+            log('tool_outcome', { id, name: t.name, ok: false, reason: 'loop_guard', turns: hunt.turns });
+            throw new Error(SCROLL_MESSAGE);
+          }
+          if (hunt.way && hunt.way !== way) hunt.turns++;
+          hunt.way = way;
+        } else if (t.name === 'act_in_app' || t.name === 'open' || t.name === 'draw') Object.assign(hunt, { way: null, turns: 0 }); // something was done there
       }
       const goal = goals ? goalOf(t.name, args) : null;
       if (fails.req !== req) fails = { req, n: 0, by: new Map(), pixels: 0, free: 0 };
