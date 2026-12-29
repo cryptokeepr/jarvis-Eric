@@ -46,7 +46,7 @@ assert.match(sw, /setVoiceMode\(config, mode\)/);
 assert.match(sw, /saveConfig\(\)/);
 assert.match(sw, /menu\(\)/);
 assert.match(side, /voiceMode: voiceModeOf\(config\)/, 'panelState reports the active mode');
-assert.match(panel, /picks\('Voice mode', \[\['classic', 'Classic'\], \['live', 'Live'\]\], state\.voiceMode/);
+assert.match(panel, /picks\('Voice mode', \[\['live', 'Live'\], \['classic', 'Classic'\]\], state\.voiceMode/);
 assert.match(panel, /act\(`voicemode_\$\{x\}`\)/);
 // Setup's "Give me a brain" step asks Classic or Live first: the pick goes through switchVoiceMode, obState reports it,
 // Live opens the Gemini key field (and Continue needs that key), and Classic's sign-in row has a Gemini card.
@@ -68,7 +68,8 @@ assert.match(guide, /'sizes', 'ai-version'\]\)/, 'arrow keys move between Classi
 // voice (ob_livevoice → setLiveVoice → config.liveVoice, which the Live call reads), shown from obState's liveVoice.
 assert.match(side, /m\.type === 'ob_livevoice'\) \{ if \(setLiveVoice\(config, m\.voice, GEMINI_VOICES\)\) saveConfig\(\); obState\(\); \}/);
 assert.match(ob, /liveVoice: liveVoiceOf\(config, geminiVoice\(\)\)/, 'obState reports the voice Live speaks in');
-assert.match(side, /voice: liveVoiceOf\(config, geminiVoice\(\)\), tools, system: liveSystem/, 'the Live call speaks in that same voice');
+assert.match(side, /\{ \.\.\.\(fishLive\(\) \? FISH_CALL : \{ log: \{ provider: 'gemini' \} \}\), idleSecs: \(\) => liveIdle\(config\.liveIdleSecs\) \}/, 'a silence hangs up with either provider');
+assert.match(side, /voice: liveVoiceOf\(config, geminiVoice\(\)\)/, 'the Live call speaks in that same voice');
 assert.match(guide, /ready: \(\) => replies\.live\(\) \|\| replies\.mode\(\) === 'text' \|\| replies\.on\(\)/, 'Live continues straight away');
 assert.match(guide, /if \(replies\.live\(\)\) return replies\.renderLive\(\);/);
 const rl = guide.slice(guide.indexOf('renderLive() {'), guide.indexOf('choose(id) {'));

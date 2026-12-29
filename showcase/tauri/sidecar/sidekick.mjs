@@ -35,7 +35,8 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_IDLE, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_PROVIDER, DEFAULT_VOICE_MODE, LIVE_IDLE_SECS, LIVE_PROVIDERS, liveIdle, liveProviderOf, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { createFishLine, FISH_CALL } from './fishlive.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -148,7 +149,9 @@ const DEFAULTS = {
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
   onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
-  voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
+  voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a call)
+  liveProvider: DEFAULT_LIVE_PROVIDER, // who a Live call is with: 'gemini' (Gemini Live) or 'fish' (Fish Audio's realtime model, macOS)
+  liveIdleSecs: DEFAULT_LIVE_IDLE, // a Live call hangs up after this many seconds of silence (it is billed while open)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
@@ -230,6 +233,9 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
     if (config[one]) config[each] = { [config.look ?? DEFAULT_LOOK]: config[one], ...config[each] };
     delete config[one];
   }
+  // Fish Audio's calls were a mode of their own for a short while.
+  if (config.voiceMode === 'hyper') Object.assign(config, { voiceMode: 'live', liveProvider: 'fish' });
+  if ('hyperIdleSecs' in config) { config.liveIdleSecs = config.hyperIdleSecs; delete config.hyperIdleSecs; }
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
 }
@@ -1561,14 +1567,25 @@ const desk = newsDesk({
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
 });
 const stir = desk.stir;
-// Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
+// Live mode (livecall.mjs): a tap of the talk chord opens a call (Gemini Live) with this same prompt and these same
 // tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
-const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system({ live: true })}\n\n${l.turn}\n${l.memory}`; };
+const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system({ live: true })}\n\n${l.turn}\n${l.memory}\n\n${liveVia()}`; };
+// Asked what it runs on, the model guesses ("a built-in system") unless it's told.
+const liveVia = () => `What this call runs on: ${fishLive() ? "Fish Audio's realtime model, Realtime 1 Mini, with their own Fish Audio key" : `Google's Gemini Live, model ${config.liveModel || DEFAULT_LIVE_MODEL}, with their own Gemini key`}. It hears, thinks and speaks; nothing else takes part in the talking, and there is no built-in or offline voice system in a call. If they ask which provider, model or voice service you use, say this. What it costs depends on their account there: never say it's free.`;
+// With Fish Audio picked (macOS) it is the same call over Fish's realtime model, in the look's own Fish voice (fishlive.mjs).
+const fishLive = () => MAC && voiceModeOf(config) === 'live' && liveProviderOf(config) === 'fish';
 const liveCall = createLiveCall({
+  mode: () => ({ ...(fishLive() ? FISH_CALL : { log: { provider: 'gemini' } }), idleSecs: () => liveIdle(config.liveIdleSecs) }),
+  onIdle: () => say(appLine('liveIdle'), 'happy'),
   makeBrain: async (emit) => {
     newCall(); // a question from the last call isn't waiting for an answer in this one
+    const shared = { emit, tools, system: liveSystem, speechLang: speechLangId, replyLang: replyLangId, router: stage0 };
+    if (fishLive()) {
+      const [key] = await voiceKey('fish').catch(() => [undefined]);
+      return createLiveBrain({ ...shared, line: createFishLine, key, voice: () => fishPick()?.id ?? lookVoice() });
+    }
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, replyLang: replyLangId, router: stage0 });
+    return createLiveBrain({ ...shared, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()) });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -2035,6 +2052,7 @@ function setLook(l) {
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
   else speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
+  if (fishLive()) { liveCall.refresh(); if (liveCall.open) return; } // the open call changes to it, and is the one talking
   // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
   if (changed && VOICE_ON() && !busy) {
     speech.stop();
@@ -2119,7 +2137,8 @@ function setGeminiVoice(v) {
 let voiceAsk = 0; // only the newest Save or Preview has a say
 async function fishVoiceFromPanel(text, preview) {
   const mine = ++voiceAsk, look = config.look, typed = text.trim();
-  if (tts().id !== 'fish') return;
+  const inCall = fishLive(), ok = () => tts().id === 'fish' || inCall; // the look's Fish voice, for spoken replies and for a call
+  if (!ok() || (preview && tts().id !== 'fish')) return;
   if (preview && liveCall.open) return panelNote('End the live call first, then preview the voice.', true);
   let v = null;
   if (typed) {
@@ -2129,7 +2148,7 @@ async function fishVoiceFromPanel(text, preview) {
     if (!key) return panelNote('Add your Fish Audio key first.', true);
     v = await fishVoiceInfo(key, id);
     logLine('fish_voice', { ok: v.ok, reason: v.reason, status: v.status, preview });
-    if (mine !== voiceAsk || look !== config.look || tts().id !== 'fish') return;
+    if (mine !== voiceAsk || look !== config.look || !ok()) return;
     if (!v.ok) return panelNote(voiceRefusedText(v.reason), true);
   }
   if (preview) {
@@ -2142,7 +2161,8 @@ async function fishVoiceFromPanel(text, preview) {
   }
   const { [look]: _, ...rest } = config.fishVoices ?? {};
   config.fishVoices = v ? { ...rest, [look]: { id: v.id, title: v.title } } : rest; saveConfig();
-  aimFishVoice();
+  if (tts().id === 'fish') aimFishVoice();
+  if (fishLive()) liveCall.refresh();
   voiceProblemAt = 0; // a new voice's first failure is said straight away
   menu();
   panelNote(v ? `Voice saved: ${v.title || v.id}.` : `Back to ${lookName()}'s own voice.`);
@@ -2585,7 +2605,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), live: { provider: MAC ? liveProviderOf(config) : DEFAULT_LIVE_PROVIDER, fish: MAC && VOICE_OK, idle: liveIdle(config.liveIdleSecs), idles: LIVE_IDLE_SECS, voice: liveVoiceOf(config, geminiVoice()) }, replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishVoice: fishPick(), fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2872,6 +2892,10 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (id.startsWith('liveprovider:') && LIVE_PROVIDERS.includes(id.slice(13)) && (MAC || id.slice(13) === DEFAULT_LIVE_PROVIDER)) {
+    if (liveProviderOf(config) !== id.slice(13)) liveCall.hangUp('switch');
+    config.liveProvider = id.slice(13); saveConfig(); menu();
+  }
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
@@ -2980,6 +3004,7 @@ async function onMenu(id, via) {
   else if (id === 'mutetalk') { config.muteWhileTalking = config.muteWhileTalking === false; saveConfig(); voiceConfig(); menu(); }
   else if (id === 'autolisten') { config.autoListen = !config.autoListen; saveConfig(); menu(); }
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
+  else if (id.startsWith('liveidle:') && LIVE_IDLE_SECS.includes(Number(id.slice(9)))) { config.liveIdleSecs = Number(id.slice(9)); saveConfig(); menu(); }
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
   else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu(); }
@@ -3010,7 +3035,7 @@ async function areaSnap() {
     const res = await hands('select', file);
     if (res.cancelled) return;
     await fitImage(file);
-    if (voiceModeOf(config) === 'live') { // into the open call, or opens one; she's already listening, so no Classic listen or ask
+    if (voiceModeOf(config) === 'live' && !fishLive()) { // into the open call, or opens one; she's already listening, so no Classic listen or ask
       if (!liveCall.open) { interruptQuietly('live'); speech.stop(); }
       await liveCall.look(await fs.readFile(file), 'image/png');
       return;
@@ -3025,7 +3050,7 @@ let snapping = false;
 // Snap, then just talk: start listening straight away (hands-free, ends when you pause). Whatever is heard goes out
 // with the picture (onSpoken's takeSnap). If nothing is said in 12 s, ask by typing instead (areaask.mjs).
 const askAboutSnap = () => listenThenAsk({
-  pending: () => snap, drop: () => { snap = null; }, voice: VOICE_OK && config.voice,
+  pending: () => snap, drop: () => { snap = null; }, voice: VOICE_OK && config.voice && !fishLive(), // a call with Fish Audio can't take the picture in, and the mic is the call's: type it
   listen: () => send({ type: 'listen' }), ask, enqueue,
 });
 // Classic: a circle drawn with the highlight keys and nothing said by the time they were let go. The circled area
@@ -3288,12 +3313,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'live_wake') { if (voiceModeOf(config) === 'live' && liveCall.wakeOk()) { interruptQuietly('live'); speech.stop(); liveCall.toggle().catch((e) => console.error('live', e)); } }
   else if (m.type === 'live_toggle') { if (voiceModeOf(config) === 'live') { if (!liveCall.open) { interruptQuietly('live'); speech.stop(); } liveCall.toggle().catch((e) => console.error('live', e)); } }
   // The overlay's Esc in a call. No call to hang up (the sidecar respawned mid-call): still say closed, so Esc is let go.
-  // Holding the highlight keys in Live: the call opens straight away, so she listens while the circle is drawn.
-  else if (m.type === 'live_open') { if (voiceModeOf(config) === 'live') openForHighlight(liveCall, { quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => console.error('live', e)); }
+  // Holding the highlight keys in Live (not with Fish Audio, which can't see it): the call opens straight away, so she listens while the circle is drawn.
+  else if (m.type === 'live_open') { if (voiceModeOf(config) === 'live' && !fishLive()) openForHighlight(liveCall, { quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => console.error('live', e)); }
   // That hold was a shortcut after all (⌃⌘Q, a ⌃⌘-click): the call it opened is hung up.
   else if (m.type === 'live_cancel') cancelHighlightOpen(liveCall);
   // A circle drawn with the highlight keys in a call: the circled area goes in as a look (the call stays as it is, or opens).
-  else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live') lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
+  else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live' && !fishLive()) lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') { fs.unlink(m.area.file).catch(() => {}); if (fishLive()) say("I can't see pictures in a call with Fish Audio. Pick Gemini for Live, or Classic, to show me something.", 'concerned'); } }
   else if (m.type === 'live_hangup') { if (!liveCall.hangUp(m.via === 'esc' ? 'esc' : 'tap')) ui({ kind: 'live', state: 'closed' }); }
   else if (m.type === 'live_pcm' && typeof m.data === 'string') liveCall.pcm(m.data);
   else if (m.type === 'system_sleep') liveCall.hangUp('sleep');

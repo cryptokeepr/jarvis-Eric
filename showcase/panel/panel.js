@@ -826,14 +826,66 @@
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
     const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
-    // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
-    const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     const fishVoice = (preview = false) => send({ type: 'panel_fishvoice', id: (ui.fishVoice ?? state.fishVoice?.id ?? '').trim(), preview });
     return [
       group('Voice mode', 'How I talk with you.', null,
-        picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
-          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' })),
-      group('Spoken replies', 'Hear me as well as read me.', null,
+        picks('Voice mode', [['live', 'Live'], ['classic', 'Classic']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
+          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free call: talk over me any time.' })),
+      ...(state.voiceMode === 'live' && state.live ? [liveGroup(), state.live.provider === 'fish' ? null : replies()] : [replies()]),
+    ];
+    // The look's Fish Audio voice, for spoken replies and for a call. Preview needs Fish Audio as the one that speaks replies.
+    function fishVoiceRows(preview = true) {
+      return el('div', { className: 'reveal', 'data-anim': 'fish-voice' },
+        el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+        el('div', { className: 'keyform' },
+          el('span', { className: 'px field' }, el('input', { id: 'fish-voice', type: 'text', value: ui.fishVoice ?? state.fishVoice?.id ?? '', 'aria-label': 'Fish Audio voice ID', placeholder: 'Voice ID or link from fish.audio', autocomplete: 'off', spellcheck: false, maxLength: 300,
+            on: { input: (e) => { ui.fishVoice = e.target.value; }, keydown: (e) => { if (e.key === 'Enter') { fishVoice(); e.target.blur(); } } } })),
+          preview ? btn('Preview', () => fishVoice(true), { k: 'preview:fish-voice' }) : null,
+          btn('Save', () => fishVoice(), { k: 'save:fish-voice' })),
+        el('div', { className: 'setting' },
+          el('span', {}, state.fishVoice ? state.fishVoice.title || 'Your own pick' : `${state.name}'s own voice`, preview ? el('small', { textContent: 'Preview says one short line, billed to your Fish Audio account' }) : null),
+          state.fishVoice ? el('span', { className: 'row-btns' }, link('Use default', () => { ui.fishVoice = null; send({ type: 'panel_fishvoice', id: '' }); }, { k: 'clear:fish-voice', aria: `Go back to ${state.name}'s own voice` })) : null),
+      );
+    }
+    // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
+    // A service's key: where it is, change or remove it, and the field it opens.
+    function keyRows(id, need) {
+      const name = TTS_NAMES[id], has = !!state[`${id}Key`], borrowed = id === 'gemini' && has && !!state.geminiShared;
+      return [
+        el('div', { className: 'setting' },
+          el('span', {}, `${name} key`, el('small', { textContent: borrowed ? 'Shared with the Model page' : has ? `Saved in ${where()}` : need })),
+          el('span', { className: 'row-btns' },
+            link(ui.key === id ? 'Cancel' : borrowed ? 'Use another' : has ? 'Change' : 'Add', () => toggleKey(id), { k: `addkey:${id}`, aria: has ? `Change the ${name} key` : `Add a ${name} key` }),
+            has && !borrowed && ui.key !== id ? armed('Remove', 'Confirm', `${id}key-remove`, `${id}key_remove`, `Remove the ${name} key`) : null)),
+        keyForm(id, name, (key) => send({ type: `panel_${id}key`, key })),
+      ];
+    }
+    // Live: who the call is with. Fish Audio's voice, model and key are here; Gemini's are under Spoken replies, as in Classic
+    // (the call speaks in the same Gemini voice), and here only while another service speaks the replies.
+    function liveGroup() {
+      const live = state.live, by = live.provider, fish = by === 'fish', keyed = !!state[`${by}Key`];
+      return group('Live call', 'Who I talk through in a call.', null,
+        live.fish ? picks('Live provider', [['gemini', 'Gemini'], ['fish', 'Fish Audio']], by, (x) => {
+          if (!state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to call me.`); } // its key field opens with it
+          act(`liveprovider:${x}`);
+        }, 'liveprovider', { gemini: 'Gemini Live. It can also see your screen and what you circle. Billed to your Google AI Studio account.', fish: `${state.name}'s own Fish Audio voice. It can't see pictures. Billed to your Fish Audio account.` }) : null,
+        !fish && tts !== 'gemini' && keyed && state.geminiVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'live-gemini' },
+          el('p', { className: 'sub', textContent: 'Voice' }),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Live voice', 'data-k': 'livevoice', on: { change: (e) => act(`geminivoice:${e.target.value}`) } },
+              state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === live.voice }))))) : null,
+        fish ? el('div', { className: 'reveal', 'data-anim': 'live-fish' },
+          el('p', { className: 'sub', textContent: 'Voice model' }),
+          picks('Voice model', [['realtime', 'Realtime 1 Mini']], 'realtime', () => {}, 'livemodel'),
+          el('p', { className: 'why wrap', textContent: 'Hears, thinks and speaks. About $1.20 an hour while a call is open, silence included.' })) : null,
+        fish && keyed ? fishVoiceRows(tts === 'fish') : null,
+        // Both charge for an open call.
+        el('p', { className: 'sub', textContent: 'Hang up after a silence of' }),
+        picks('Hang up after a silence of', live.idles.map((s) => [String(s), s < 60 ? `${s} s` : `${s / 60} min`]), String(live.idle), (x) => act(`liveidle:${x}`), 'liveidle'),
+        ...(fish || tts !== 'gemini' ? keyRows(by, 'Needed for a call') : []));
+    }
+    function replies() {
+      return group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
           act(`replies:${x}`);
@@ -860,30 +912,15 @@
             Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
           el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
         ) : null,
-        tts === 'fish' && hasKey ? el('div', { className: 'reveal', 'data-anim': 'fish-voice' },
-          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
-          el('div', { className: 'keyform' },
-            el('span', { className: 'px field' }, el('input', { id: 'fish-voice', type: 'text', value: ui.fishVoice ?? state.fishVoice?.id ?? '', 'aria-label': 'Fish Audio voice ID', placeholder: 'Voice ID or link from fish.audio', autocomplete: 'off', spellcheck: false, maxLength: 300,
-              on: { input: (e) => { ui.fishVoice = e.target.value; }, keydown: (e) => { if (e.key === 'Enter') { fishVoice(); e.target.blur(); } } } })),
-            btn('Preview', () => fishVoice(true), { k: 'preview:fish-voice' }),
-            btn('Save', () => fishVoice(), { k: 'save:fish-voice' })),
-          el('div', { className: 'setting' },
-            el('span', {}, state.fishVoice ? state.fishVoice.title || 'Your own pick' : `${state.name}'s own voice`, el('small', { textContent: 'Preview says one short line, billed to your Fish Audio account' })),
-            state.fishVoice ? el('span', { className: 'row-btns' }, link('Use default', () => { ui.fishVoice = null; send({ type: 'panel_fishvoice', id: '' }); }, { k: 'clear:fish-voice', aria: `Go back to ${state.name}'s own voice` })) : null),
-        ) : null,
+        tts === 'fish' && hasKey ? fishVoiceRows() : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
           picks('Voice model', state.fishModels.map((c) => [c.id, c.name]), state.fishModel, (x) => act(`fishmodel:${x}`), 'fishmodel',
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
         ) : null,
-        local ? null : el('div', { className: 'setting' },
-          el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
-          el('span', { className: 'row-btns' },
-            link(ui.key === tts ? 'Cancel' : shared ? 'Use another' : hasKey ? 'Change' : 'Add', () => toggleKey(tts), { k: `addkey:${tts}`, aria: hasKey ? `Change the ${T} key` : `Add a ${T} key` }),
-            hasKey && !shared && ui.key !== tts ? armed('Remove', 'Confirm', `${tts}key-remove`, `${tts}key_remove`, `Remove the ${T} key`) : null)),
-        local ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
-    ];
+        ...(local ? [] : keyRows(tts, 'Needed for spoken replies')));
+    }
   }
   // Which mic I listen on (from #59, by overspend1): automatic (the system's default, or on a Mac the built-in mic while
   // that's a Bluetooth headset, which would drop to call-quality sound), or one picked here, kept while it's unplugged.
@@ -1510,6 +1547,8 @@
       off: { ok: false, reason: 'offline', message: 'Run VoiceStudio first.' },
       engine: { ok: false, reason: 'engine', message: "VoiceStudio's voice engine isn't ready (CosyVoice): not installed. Pick or install an engine in VoiceStudio, then press Check again." },
     };
+    // ?live: Live is the voice mode, with Gemini (?live=fish: with Fish Audio; ?live=nokey: and without its key).
+    if (q.has('live')) Object.assign(s, { voiceMode: 'live', live: { provider: ['fish', 'nokey'].includes(q.get('live')) ? 'fish' : 'gemini', fish: true, idle: 60, idles: [30, 60, 120, 300], voice: s.geminiVoice }, ...(q.get('live') === 'gemini' ? { tts: 'gemini', geminiKey: true } : {}), fishKey: q.get('live') !== 'nokey' });
     if (q.has('studio')) Object.assign(s, { tts: 'voicestudio', studio: STUDIO[q.get('studio')] ?? STUDIO.on });
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
@@ -1526,6 +1565,8 @@
       const id = args.msg?.id ?? '';
       if (id === 'decision_on') { s.decision.on = !s.decision.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('decision:')) { s.decision.provider = id.slice(9); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('liveprovider:') && s.live) { s.live.provider = id.slice(13); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('voicemode_') && s.live) { s.voiceMode = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

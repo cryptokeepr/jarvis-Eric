@@ -1,11 +1,16 @@
 // Voice mode: how Jarvis talks. 'classic' is on-device speech-to-text, the text brain, then text-to-speech; 'live' is a
-// Gemini Live call (speech to speech). Stored in config as voiceMode; read at startup, flipped from Settings.
+// call (speech to speech) with the provider in liveProvider: Gemini Live, or Fish Audio's realtime model (fishlive.mjs).
+// Stored in config; read at startup, flipped from Settings.
 export const VOICE_MODES = ['classic', 'live'];
 export const DEFAULT_VOICE_MODE = 'classic';
 export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
+export const LIVE_PROVIDERS = ['gemini', 'fish'];
+export const DEFAULT_LIVE_PROVIDER = 'gemini';
 
 // The active mode: anything but 'live' (a missing field, a hand-edit gone wrong) is Classic.
 export const voiceModeOf = (config) => (config?.voiceMode === 'live' ? 'live' : DEFAULT_VOICE_MODE);
+// Who a Live call is with: anything that isn't one of them is Gemini.
+export const liveProviderOf = (config) => (LIVE_PROVIDERS.includes(config?.liveProvider) ? config.liveProvider : DEFAULT_LIVE_PROVIDER);
 
 // Sets the mode; false (nothing changed) for a value that is not a mode.
 export function setVoiceMode(config, mode) {
@@ -23,3 +28,9 @@ export function setLiveVoice(config, voice, voices) {
   config.liveVoice = voice;
   return true;
 }
+
+// A call hangs up after this many seconds of silence, as picked on the Speaking page: Gemini and Fish Audio both charge for
+// an open one. No "never", for the same reason.
+export const LIVE_IDLE_SECS = [30, 60, 120, 300];
+export const DEFAULT_LIVE_IDLE = 60;
+export const liveIdle = (secs) => (LIVE_IDLE_SECS.includes(secs) ? secs : DEFAULT_LIVE_IDLE);

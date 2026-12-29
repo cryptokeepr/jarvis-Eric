@@ -54,6 +54,7 @@ const LINES = {
   hearBackup: [() => 'Cohere couldn’t take that down, so I used Apple’s version. The Listening page says why.', () => 'Cohere ما قدر يكتب كلامك، فاستخدمت Apple. السبب في صفحة Listening.'],
   hearFailed: [() => 'Cohere couldn’t take that down. The Listening page says why, and you can switch to Apple there.', () => 'Cohere ما قدر يكتب كلامك. السبب في صفحة Listening، وتقدر ترجع لـApple منها.'],
   unheard: [(how) => `I didn't hear anything. ${how}.`, () => 'ما سمعت شي. جرّب مرة ثانية.'],
+  liveIdle: [() => 'It went quiet, so I hung up. Tap the talk keys to call me again.', () => 'ما فيه كلام، فقفلت المكالمة. اضغط مفاتيح الكلام إذا تبغاني.'],
   voiceOn: [() => 'Voice is on. This is how I sound.', () => 'الصوت شغال. هذا صوتي.'],
   savedAnyway: [(why) => `${why} I did save what you asked me to remember, in your own words.`, (why) => `${why} لكن حفظت اللي طلبت مني أتذكره، بكلامك كما هو.`],
   notSaved: [(why) => `${why} What you asked me to remember was not saved either.`, (why) => `${why} واللي طلبت مني أتذكره ما انحفظ.`],

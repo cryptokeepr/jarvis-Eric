@@ -1,4 +1,4 @@
-// Jarvis's own brain inside a Gemini Live call (live.mjs): the same prompt Classic builds, plus a few lines for talking
+// Jarvis's own brain inside a Live call (live.mjs with Gemini, or another line with the same shape): the same prompt Classic builds, plus a few lines for talking
 // out loud, and the same tools. The tools are declared to Gemini here, in one place, and every call Gemini makes runs
 // through that tool's own execute, so Allow prompts, allowActions, skipAllow and read-only folders work as in Classic.
 // Everything else (the hotkey, playback, captions, the panel) stays with the caller, which hears it through emit():
@@ -46,8 +46,9 @@ export const langLine = (code) => `\n${fixedLanguageRule(code) || "Reply in the 
  * voice, connect). speechLang (heard) and replyLang (spoken back; the same unless given): 'auto' or a locale like 'ar-SA'
  * (values or functions, read on every connect); replyLang is named in the prompt and sent as the voice's language. router (decisionrouter.mjs) only
  * watches: it hears each request's words and tools, and nothing here reads anything back from it.
+ * line: what carries the call, made with createLive's options and answering to its methods (fishlive.mjs is the other one).
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = speechLang, router = null, ...liveOpts }) {
+export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = speechLang, router = null, line = createLive, ...liveOpts }) {
   const running = new Map();
   const seen = new Set();
   let serial = 0, scope = requestScope(serial);
@@ -128,7 +129,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   // arriving late.
   const LATE_WORDS = 2000;
   const spokeUp = () => { for (const e of running.values()) if (Date.now() - e.began > LATE_WORDS) e.spoke.abort(); };
-  const live = createLive({
+  const live = line({
     ...liveOpts,
     systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(replyLang))}`,
     tools: () => liveDeclarations(val(tools), slow),
@@ -190,6 +191,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
       if (running.get(key)?.ac === ac) running.delete(key);
       if (!result || ac.signal.aborted) {
         emit({ type: 'toolEnd', id, name, ok: false });
+        live.dropped?.(id); // Gemini needs no answer to it
         continue;
       }
       const { ok, response } = result;

@@ -28,6 +28,12 @@ that call's memory pass. Saved notes are stored with the other memory entries an
 
 **Fish Audio** or **Google** (Gemini), whichever you pick as the voice, receives the text of each reply to speak it, only if spoken replies are on. It uses your own key for that service (for Gemini, the Gemini key you added for the AI is used unless you save a separate one for the voice).
 
+**Fish Audio**, in **Live** mode with Fish Audio picked as its provider (macOS; Gemini is the default), receives everything
+your microphone hears while a call is open, with your key, and answers in its voice. As in any Live call, it is also sent
+what the model needs to help you: Jarvis's instructions, the most relevant things it remembers about you, your open
+reminders, and the text its tools return (a page, a file or a window you ask about). No screenshots or pictures are sent
+to it. A Live call, with either provider, ends when you hang up, or by itself after the silence set on the **Speaking** page.
+
 **A decision model**, only if you pick one on the **Decision Router** page (none is picked by default): Google's
 Gemini Decision 2, TypeSafe's Jev, or a Laya server you run yourself. It receives the words of each request and the name
 of the app in front, to propose how to handle it. The proposal is only logged for comparison, without your words.
