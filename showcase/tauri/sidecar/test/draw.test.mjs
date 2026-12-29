@@ -455,3 +455,24 @@ console.log('shape radius tests: passed');
   const b = DrawArgs.parse({ say: 'WWII timeline', beats: [{ marks: [{ kind: 'point', at: { text: 'Start' } }] }, { say: 'The end.', marks: [] }] });
   assert.deepEqual(b.beats.map((x) => x.say), ['WWII timeline', 'The end.'], "the call's line goes on its first beat");
 }
+{ // Fish Audio's model writes a table on the call itself, its lists as text: it is drawn, not dropped with only the captions shown.
+  const table = { kind: 'table', heading: 'Fruit', columns: '["Name", "Price"]', rows: '[["Fig", "3"], ["Plum", "2"]]' };
+  const mark = { kind: 'table', title: 'Fruit', columns: ['Name', 'Price'], rows: [['Fig', '3'], ['Plum', '2']] };
+  for (const extra of [{}, { beats: [{ say: 'Figs first.' }, { say: 'Then plums.' }] }, { beats: [{ say: 'Figs first.', marks: [{}] }] }, { beats: [{ say: 'Figs first.', marks: [{}] }, { say: 'Then plums.', marks: [{}] }] }]) {
+    const a = DrawArgs.parse({ ...table, ...extra }), { heading, ...got } = a.beats[0].marks[0];
+    assert.deepEqual(got, mark);
+    assert.deepEqual(checkDraw(a), []);
+    assert.equal(a.beats.length, extra.beats?.length ?? 1);
+  }
+  const { kind, ...unnamed } = table;
+  assert.equal(DrawArgs.parse({ ...unnamed, table: '', beats: [{ say: 'Here.' }] }).beats[0].marks[0].kind, 'table', 'the kind left out as well');
+  const c = DrawArgs.parse({ kind: 'note', text: '["kept"]' });
+  assert.equal(c.beats[0].marks[0].text, '["kept"]', 'words stay words');
+}
+{ // A mark with its kind left out is known by what it holds (Gemini Live); one that says nothing is still an error.
+  const kind = (m, call = {}) => DrawArgs.parse({ ...call, beats: [{ say: 'x', marks: [m] }] }).beats[0].marks[0].kind;
+  assert.equal(kind({ at: { text: 'Search' }, label: 'here' }), 'ring');
+  assert.equal(kind({ nodes: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }] }), 'flow');
+  assert.equal(kind({ label: 'Fruit' }, { kind: 'list', items: ['Fig'] }), 'list');
+  assert.throws(() => kind({ label: 'Fruit' }));
+}

@@ -92,28 +92,45 @@ function placeMark(m) {
   const rest = Object.fromEntries(Object.entries(m).filter(([k]) => !stray.includes(k) && !(words && k === 'text')));
   return { ...rest, at };
 }
+// A list written as text ("[\"a\", \"b\"]"), as Fish Audio's model sends it.
+const LISTS = new Set(Object.entries(Mark.shape).filter(([, t]) => t.safeParse([]).success).map(([k]) => k));
+const listOf = (v) => { try { const x = typeof v === 'string' ? JSON.parse(v) : v; return Array.isArray(x) ? x : v; } catch { return v; } };
+// The kind left out: what only one kind has says which it is, and a place on screen alone is a ring round it.
+const OWN = [['rows', 'table'], ['bars', 'bars'], ['nodes', 'flow'], ['events', 'timeline'], ['branches', 'mindmap'], ['questions', 'quiz'], ['items', 'list']];
+const kindOf = (m) => m.kind ?? (KINDS.includes(m.type) ? m.type : OWN.find(([k]) => Array.isArray(listOf(m[k])))?.[1] ?? (hasAt(m.at) ? 'ring' : undefined));
 function tidyMark(raw) {
   if (!isObj(raw)) return raw;
-  const m = placeMark(raw.kind == null && KINDS.includes(raw.type) ? { ...raw, kind: raw.type } : raw);
+  raw = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, LISTS.has(k) ? listOf(v) : v]));
+  const kind = kindOf(raw);
+  const m = placeMark(raw.kind == null && kind ? { ...raw, kind } : raw);
+  if (['list', 'table', 'bars'].includes(m.kind) && !m.title && typeof m.heading === 'string') return { ...m, title: m.heading.slice(0, 60) };
   if (m.kind === 'button' && !m.text && typeof m.label === 'string') return { ...m, text: m.label };
   if (m.kind === 'card' && !m.text && !m.heading && typeof m.title === 'string') return { ...m, heading: m.title };
   return m;
 }
+const filled = (marks) => (Array.isArray(marks) ? marks.filter((m) => !isObj(m) || Object.keys(m).length) : marks); // Gemini Live leaves an empty {} where the mark goes
 function tidyBeat(b) {
   if (!isObj(b)) return b;
-  const extra = loose(b, BEAT_KEYS);
-  let marks = b.marks ?? [];
+  const extra = loose(b, BEAT_KEYS), own = kindOf(extra);
+  let marks = filled(listOf(b.marks ?? []));
   if (Object.keys(extra).length && Array.isArray(marks)) {
-    if (!marks.length && extra.kind) marks = [extra];
+    if (!marks.length && own) marks = [{ ...extra, kind: own }];
+    else if (marks.length === 1 && isObj(marks[0]) && !kindOf(marks[0]) && own) marks = [{ ...extra, ...marks[0], kind: own }];
     else if (marks.length === 1 && isObj(marks[0]) && (!extra.kind || extra.kind === marks[0].kind)) marks = [{ ...extra, ...marks[0] }];
   }
   // No line to say (#117): it draws without a caption instead of the whole drawing failing.
   return { ...b, say: typeof b.say === 'string' ? b.say : '', marks: Array.isArray(marks) ? marks.map(tidyMark) : marks };
 }
 export function tidyDraw(a) {
-  if (!isObj(a) || !Array.isArray(a.beats)) return a;
-  const extra = loose(a, CALL_KEYS);
-  let beats = Object.keys(extra).length && a.beats.length === 1 && isObj(a.beats[0]) ? [{ ...extra, ...a.beats[0] }] : a.beats;
+  if (!isObj(a)) return a;
+  const extra = loose(a, CALL_KEYS), own = kindOf(extra);
+  const whole = KINDS.includes(own); // whole: a mark written on the call itself
+  if (!listOf(a.beats)?.length && whole) a = { ...a, beats: [{}] };
+  else if (typeof a.beats === 'string') a = { ...a, beats: listOf(a.beats) };
+  if (!Array.isArray(a.beats)) return a;
+  // With several beats it goes on the first, if none of them draws anything: dropped, only the captions would show.
+  const bare = whole && a.beats.every((b) => isObj(b) && !filled(b.marks)?.length && !b.kind);
+  let beats = Object.keys(extra).length && isObj(a.beats[0]) && (a.beats.length === 1 || bare) ? [{ ...extra, ...a.beats[0] }, ...a.beats.slice(1)] : a.beats;
   // The line on the call instead of its first beat.
   if (typeof a.say === 'string' && isObj(beats[0]) && typeof beats[0].say !== 'string') beats = [{ ...beats[0], say: a.say }, ...beats.slice(1)];
   return { ...a, beats: beats.map(tidyBeat) };
