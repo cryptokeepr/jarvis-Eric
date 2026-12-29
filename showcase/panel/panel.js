@@ -831,7 +831,7 @@
       group('Voice mode', 'How I talk with you.', null,
         picks('Voice mode', [['live', 'Live'], ['classic', 'Classic']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free call: talk over me any time.' })),
-      ...(state.voiceMode === 'live' && state.live ? [liveGroup(), state.live.provider === 'fish' ? null : replies()] : [replies()]),
+      ...(state.voiceMode === 'live' && state.live ? [liveGroup()] : [replies()]),
     ];
     // The look's Fish Audio voice, for spoken replies and for a call. Preview needs Fish Audio as the one that speaks replies.
     function fishVoiceRows(preview = true) {
@@ -860,29 +860,41 @@
         keyForm(id, name, (key) => send({ type: `panel_${id}key`, key })),
       ];
     }
-    // Live: who the call is with. Fish Audio's voice, model and key are here; Gemini's are under Spoken replies, as in Classic
-    // (the call speaks in the same Gemini voice), and here only while another service speaks the replies.
+    // Live: one list of who the call is with, then that provider's voice, model, silence and key. VoiceStudio only reads
+    // text out loud, so it can't hold a call: it's in Classic's list alone.
     function liveGroup() {
       const live = state.live, by = live.provider, fish = by === 'fish', keyed = !!state[`${by}Key`];
-      return group('Live call', 'Who I talk through in a call.', null,
-        live.fish ? picks('Live provider', [['gemini', 'Gemini'], ['fish', 'Fish Audio']], by, (x) => {
+      return group('Voice provider', 'Who I talk through in a call.', null,
+        picks('Voice provider', [...(live.fish ? [['fish', TTS_NAMES.fish]] : []), ['gemini', TTS_NAMES.gemini]], by, (x) => {
           if (!state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to call me.`); } // its key field opens with it
           act(`liveprovider:${x}`);
-        }, 'liveprovider', { gemini: 'Gemini Live. It can also see your screen and what you circle. Billed to your Google AI Studio account.', fish: `${state.name}'s own Fish Audio voice. It can't see pictures. Billed to your Fish Audio account.` }) : null,
-        !fish && tts !== 'gemini' && keyed && state.geminiVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'live-gemini' },
-          el('p', { className: 'sub', textContent: 'Voice' }),
-          el('span', { className: 'px field select' },
-            el('select', { 'aria-label': 'Live voice', 'data-k': 'livevoice', on: { change: (e) => act(`geminivoice:${e.target.value}`) } },
-              state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === live.voice }))))) : null,
+        }, 'liveprovider', { gemini: 'Gemini Live. It can also see your screen and what you circle. Billed to your Google AI Studio account.', fish: `${state.name}'s own Fish Audio voice. It can't see pictures. Billed to your Fish Audio account.` }),
+        fish && keyed ? fishVoiceRows(tts === 'fish') : null,
         fish ? el('div', { className: 'reveal', 'data-anim': 'live-fish' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
-          picks('Voice model', [['realtime', 'Realtime 1 Mini']], 'realtime', () => {}, 'livemodel'),
-          el('p', { className: 'why wrap', textContent: 'Hears, thinks and speaks. About $1.20 an hour while a call is open, silence included.' })) : null,
-        fish && keyed ? fishVoiceRows(tts === 'fish') : null,
+          picks('Voice model', [['realtime', 'Realtime 1 Mini']], 'realtime', () => {}, 'livemodel',
+            { realtime: 'Hears, thinks and speaks. About $1.20 an hour while a call is open, silence included.' })) : null,
+        !fish && keyed && state.geminiVoices?.length ? geminiVoiceRows(live.voice) : null,
+        // Two models for the replies Gemini speaks outside a call; the call itself has one.
+        !fish && keyed && state.geminiModels?.length ? geminiModelRows(`${tts === 'gemini' ? 'For replies outside a call.' : 'For Classic, when Gemini is the voice there.'} Calls use Gemini 3.8 Live.`) : null,
         // Both charge for an open call.
         el('p', { className: 'sub', textContent: 'Hang up after a silence of' }),
         picks('Hang up after a silence of', live.idles.map((s) => [String(s), s < 60 ? `${s} s` : `${s / 60} min`]), String(live.idle), (x) => act(`liveidle:${x}`), 'liveidle'),
-        ...(fish || tts !== 'gemini' ? keyRows(by, 'Needed for a call') : []));
+        ...keyRows(by, 'Needed for a call'));
+    }
+    function geminiVoiceRows(voice) {
+      return el('div', { className: 'reveal', 'data-anim': 'gemini-voice' },
+        el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+        el('span', { className: 'px field select' },
+          el('select', { 'aria-label': 'Gemini voice', 'data-k': 'geminivoice', on: { change: (e) => act(`geminivoice:${e.target.value}`) } },
+            state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === voice })))));
+    }
+    function geminiModelRows(why) {
+      return el('div', { className: 'reveal', 'data-anim': 'gemini-model' },
+        el('p', { className: 'sub', textContent: 'Voice model' }),
+        picks('Voice model', state.geminiModels.map((c) => [c.id, c.name]), state.geminiModel, (x) => act(`geminimodel:${x}`), 'geminimodel',
+          Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
+        el('p', { className: 'why wrap', textContent: why }));
     }
     function replies() {
       return group('Spoken replies', 'Hear me as well as read me.', null,
@@ -900,18 +912,8 @@
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
           picks('How much it speaks', [['short', 'Short'], ['medium', 'Medium'], ['full', 'Everything']], state.voice?.studioSpeak ?? 'short', (x) => act(`studiospeak_${x}`), 'studiospeak'),
           el('p', { className: 'why wrap', textContent: 'VoiceStudio is slow. The full answer always shows as text.' })) : null,
-        tts === 'gemini' && hasKey && state.geminiVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'gemini-voice' },
-          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
-          el('span', { className: 'px field select' },
-            el('select', { 'aria-label': 'Gemini voice', 'data-k': 'geminivoice', on: { change: (e) => act(`geminivoice:${e.target.value}`) } },
-              state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === state.geminiVoice })))),
-        ) : null,
-        tts === 'gemini' && hasKey && state.geminiModels?.length ? el('div', { className: 'reveal', 'data-anim': 'gemini-model' },
-          el('p', { className: 'sub', textContent: 'Voice model' }),
-          picks('Voice model', state.geminiModels.map((c) => [c.id, c.name]), state.geminiModel, (x) => act(`geminimodel:${x}`), 'geminimodel',
-            Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
-          el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
-        ) : null,
+        tts === 'gemini' && hasKey && state.geminiVoices?.length ? geminiVoiceRows(state.geminiVoice) : null,
+        tts === 'gemini' && hasKey && state.geminiModels?.length ? geminiModelRows(GEMINI_WHY[state.geminiModel] ?? '') : null,
         tts === 'fish' && hasKey ? fishVoiceRows() : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),

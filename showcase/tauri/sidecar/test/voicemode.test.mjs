@@ -48,6 +48,12 @@ assert.match(sw, /menu\(\)/);
 assert.match(side, /voiceMode: voiceModeOf\(config\)/, 'panelState reports the active mode');
 assert.match(panel, /picks\('Voice mode', \[\['live', 'Live'\], \['classic', 'Classic'\]\], state\.voiceMode/);
 assert.match(panel, /act\(`voicemode_\$\{x\}`\)/);
+// Live has one provider list, Fish Audio and Gemini: VoiceStudio can't hold a call, and Spoken replies is Classic's.
+assert.match(panel, /state\.voiceMode === 'live' && state\.live \? \[liveGroup\(\)\] : \[replies\(\)\]/, 'no second provider list in Live');
+const liveList = panel.slice(panel.indexOf('function liveGroup()'), panel.indexOf('function geminiVoiceRows('));
+assert.match(liveList, /group\('Voice provider'/);
+assert.ok(!/voicestudio/.test(liveList), 'VoiceStudio is not offered for a call');
+assert.match(side, /startsWith\('geminivoice:'\)\) \{[^}]*config\.liveVoice = null/, "a voice picked in Live is the call's too");
 // Setup's "Give me a brain" step asks Classic or Live first: the pick goes through switchVoiceMode, obState reports it,
 // Live opens the Gemini key field (and Continue needs that key), and Classic's sign-in row has a Gemini card.
 const guide = src('../../../onboarding/onboarding.js'), page = src('../../../onboarding/index.html');

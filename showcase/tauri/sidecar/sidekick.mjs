@@ -2906,7 +2906,11 @@ async function onMenu(id, via) {
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });
   else if (id === 'geminikey_remove') removeVoiceKey('gemini');
   else if (id.startsWith('tts:')) setTts(id.slice(4));
-  else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
+  else if (id.startsWith('geminivoice:')) {
+    // In Live the pick is the call's voice too: one the setup guide saved for calls gives way to it.
+    if (voiceModeOf(config) === 'live' && config.liveVoice && GEMINI_VOICES.some((v) => v.id === id.slice(12))) { config.liveVoice = null; saveConfig(); menu(); }
+    setGeminiVoice(id.slice(12));
+  }
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
   else if (id === 'voicestudio_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
   else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {
