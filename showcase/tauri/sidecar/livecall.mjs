@@ -35,7 +35,7 @@ export const WAKE_SETTLE_MS = 1000;
 export const MIN_LEARN_CHARS = 20;
 
 // A call nobody talks in hangs itself up (mode's idleSecs). Someone talking, or a tool at work, keeps it open, but not for
-// longer than this without anything new: that's a TV, or a tool that hangs.
+// longer than this without anything new: that's a TV, or a tool that hangs. A tool waiting for his yes isn't at work.
 export const LONGEST_BUSY_MS = 5 * 60000;
 // Word that they started talking comes a second or more after they did. If the mic heard something this loud (RMS, fraction
 // of full scale) just before the hang-up, it waits this much longer, once.
@@ -58,21 +58,24 @@ const frameLevel = (data) => {
  * the tools and what they returned), for the memory pass Classic runs when a conversation ends; only when he said
  * enough (MIN_LEARN_CHARS). startedAt: when the call began. When the app quits, onQuit(messages, startedAt) instead: a
  * pass would be cut off, so they are only kept for the next launch.
+ * asking(): how many yes/no questions are open: the tools behind them are waiting for him, so a silence still ends the call.
  * mode(): who the next call is with, read as it opens: { errorText(reason), log (added to live_start and live_end), cutIn (null: only the
  * server says he cut in), idleSecs (a value or a function: how long a silence hangs it up; none: never) }. onIdle: it did.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onQuit = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, mode = () => null, onIdle = () => {}, longest = LONGEST_BUSY_MS }) {
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onQuit = () => {}, asking = () => 0, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, mode = () => null, onIdle = () => {}, longest = LONGEST_BUSY_MS }) {
   let kind = LIVE_CALL;
   // The silence so far: activeAt is when something last happened, talking: the server says they are, now.
   let idleTimer = null, activeAt = 0, talking = false, loudAt = 0, graceTill = 0;
   const working = new Set(); // the tools running
+  let asked = 0; // yes/no questions open: each holds one of them. A new one, or an answer, starts the silence over.
   const touch = () => { activeAt = now(); graceTill = 0; };
   function watchIdle() {
     clearTimeout(idleTimer);
     const secs = typeof kind.idleSecs === 'function' ? kind.idleSecs() : kind.idleSecs;
     if (!brain || !secs) return;
-    const at = now();
-    let left = Math.max(activeAt, playEnd) + (talking || working.size ? longest : secs * 1000) - at;
+    const at = now(), open = asking();
+    if (open !== asked) { asked = open; touch(); }
+    let left = Math.max(activeAt, playEnd) + (talking || working.size > open ? longest : secs * 1000) - at;
     if (left <= 0 && !talking && at - loudAt < LOUD_MS) graceTill ||= at + GRACE_MS;
     if (graceTill) left = graceTill - at;
     if (left > 0) idleTimer = setTimeout(watchIdle, Math.min(left, 1000)); // often enough to notice a new setting

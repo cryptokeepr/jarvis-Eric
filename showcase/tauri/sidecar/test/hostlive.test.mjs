@@ -7,10 +7,10 @@ import vm from 'node:vm';
 const noop = () => {};
 const calls = [];
 const el = () => new Proxy({ style: {}, setAttribute: noop, addEventListener: noop, focus: noop, blur: noop }, { get: (t, k) => (k in t ? t[k] : noop) });
-const bubbles = [], ticks = [];
+const bubbles = [], ticks = [], said = [];
 const bubble = (kind, opts) => { const h = { kind, opts, text: '', closed: false, busy: false, set(t) { h.text = t; return h; }, processing() { h.busy = true; return h; }, close() { h.closed = true; }, end() { h.closed = true; }, append() {}, focus() {}, get open() { return !h.closed; } }; bubbles.push(h); return h; };
 const agent = { visible: true, pos: { x: 0, y: 0, r: 10 }, hide: noop, setAuto: noop, show: () => false, act: noop, working: noop, hush: noop, typing: () => false,
-  listen: (o) => bubble('listen', o), prompt: (o) => bubble('prompt', o), say: (_, o) => bubble('say', o), think: () => bubble('think') };
+  listen: (o) => bubble('listen', o), prompt: (o) => bubble('prompt', o), say: (t, o) => { said.push(t); return bubble('say', o); }, think: () => bubble('think') };
 const window = {
   __TAURI__: { core: { invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve(true); } } },
   Jarvis: { ptr: () => false, tiles: [{ creature: { agent } }] },
@@ -85,5 +85,38 @@ assert.ok(bubbles.filter((b) => b.kind === 'listen').every((b) => b.closed), 'ha
   host({ kind: 'esc' });
   assert.deepEqual(sent().at(-1), { type: 'menu', id: 'stop', via: 'esc' });
   assert.ok(!sent().slice(-1).some((m) => m.type === 'live_hangup'));
+}
+// An Allow keeps the one bubble until it's answered. Here a new bubble closes the one before it, as on the real overlay:
+// Jarvis's words took it over, no answer was ever sent, and the tool behind it waited for good.
+{
+  const one = (make) => (...a) => { bubbles.at(-1)?.close(); return make(...a); };
+  for (const k of ['listen', 'prompt', 'say', 'think']) agent[k] = one(agent[k]);
+  const e = (type, more) => host({ kind: 'agent', e: { type, ...more } }), n = () => answers().length;
+  const question = (id) => { host({ kind: 'ask', id, placeholder: 'x', choices: ['Allow', "Don't allow"] }); return bubbles.at(-1); };
+  host({ kind: 'live', state: 'connecting', hint: 'c' }); host({ kind: 'live', state: 'listening', hint: 'l' }); host({ kind: 'live', turn: true });
+  e('start'); const q = question('b1'), before = n();
+  e('text', { text: 'I need your OK.' }); e('thinking', { text: 'hm' }); e('done'); e('start'); e('text', { text: 'Still waiting.' }); e('error', { message: 'x' });
+  host({ kind: 'live', heard: 'okay' }); host({ kind: 'live', state: 'thinking' });
+  assert.equal(q.closed, false, 'still there to press'); assert.equal(n(), before, 'and not answered for them');
+  q.opts.onChoose(0);
+  assert.equal(answers().at(-1)[1].msg.text, 'yes'); assert.equal(q.closed, true);
+  e('start'); e('text', { text: 'Thanks.' }); assert.equal(bubbles.at(-1).kind, 'say', 'then her words show again'); e('done');
+  // The shortcut to type while a key's field is up: the field stays, and nothing is answered for it.
+  host({ kind: 'ask', id: 'k1', prompt: 'Paste the key', placeholder: 'key', mask: true });
+  const key = bubbles.at(-1), k0 = n();
+  host({ kind: 'ask', id: 'bar1', placeholder: 'Ask me anything…', bar: true });
+  assert.equal(key.closed, false, 'the key field stays');
+  assert.deepEqual(answers().slice(k0).map(([, x]) => [x.msg.id, x.msg.text]), [['bar1', null]], 'only the chat field is let go');
+  e('text', { text: 'Paste it there.' }); assert.equal(key.closed, false);
+  host({ kind: 'cancel_ask', id: 'k1' }); assert.equal(key.closed, true);
+  // The call ends: the question goes with it.
+  const gone = question('b2'); host({ kind: 'cancel_ask', id: 'b2' }); assert.equal(gone.closed, true);
+  host({ kind: 'live', state: 'closed' });
+  // Classic: what it wrote meanwhile isn't lost, and an earlier request's words aren't shown.
+  e('start'); const c = question('b3');
+  e('text', { text: 'Old.' }); e('start'); e('text', { text: 'All ' }); e('text', { text: 'done.' }); e('done');
+  assert.equal(c.closed, false);
+  c.opts.onChoose(1);
+  assert.equal(answers().at(-1)[1].msg.text, null); assert.equal(bubbles.at(-1).kind, 'say'); assert.equal(said.at(-1), 'All done.');
 }
 console.log('host live tests: passed');

@@ -90,6 +90,11 @@
   if (document.body) document.body.appendChild(field);
 
   let ask = null;
+  // A question in the bubble (not the ask bar) keeps it until it's answered: there's one bubble, so words that came
+  // meanwhile took it over, the question was gone and its tool waited for good. unsaid: those words, shown after the
+  // answer; in a Live call they were heard, so they're dropped.
+  let unsaid = '';
+  const asking = () => !!ask && !ask.bar;
   const bar = Jarvis.askBar;
   const focusField = () => { typing(true); setTimeout(() => (ask?.bar ? bar.focus() : field.focus()), 30); ask?.h.focus(true); };
   // Enter sends and Esc closes, in the bubble's hidden input and in the field (where Shift+Enter adds a line).
@@ -97,7 +102,7 @@
     if (e.key === 'Enter' && !e.isComposing && !(lines && e.shiftKey)) { e.preventDefault(); finishAsk(text); }
     else if (e.key === 'Escape') { e.preventDefault(); finishAsk(null); }
   };
-  const finishAsk = (text) => {
+  const finishAsk = (text, { show = true } = {}) => {
     if (!ask) return;
     const { id, h, label } = ask;
     const ask0 = ask;
@@ -109,11 +114,19 @@
     if (id) send({ type: 'answer', id, text });
     // A typed request: the capsule comes out now, not when the brain gets round to starting the turn.
     if (id && text && ask0?.bar && notchOn()) N().begin();
+    if (!show || ask0.bar || !unsaid) return;
+    const words = unsaid;
+    unsaid = '';
+    if (responding) agentEvent({ type: 'text', text: words });
+    else if (capR()) N().say(words); else getAgent()?.say(words);
   };
   const openAsk = (m) => {
     const a = getAgent();
     if (!a) return;
-    if (ask) finishAsk(null);
+    // The shortcut to type, while a question or a key's field is up: that one gets the keyboard. Opening the ask bar
+    // instead closed it as a no, and a key meant for it was then pasted into the chat.
+    if (m.bar && asking() && (capR() ? N().active : a.visible)) { send({ type: 'answer', id: m.id, text: null }); focusField(); return; }
+    if (ask) finishAsk(null, { show: false });
     if (m.bar && bar && !m.mask && !m.choices) {
       // What it's saying stays up while you type: only what's sent interrupts it.
       ask = { id: m.id, bar: true, h: { close: () => bar.close(), focus() {} }, choices: null, sel: -1, label: null };
@@ -244,7 +257,7 @@
       current = null;
     }
     // Every queued tool has finished but the turn is still going: keep a quiet thinking tag up until the next thing.
-    if (responding && !notchOn() && !speech && !thought && !listen?.open && !research && !agentish && !Jarvis.ink?.playing) {
+    if (responding && !asking() && !notchOn() && !speech && !thought && !listen?.open && !research && !agentish && !Jarvis.ink?.playing) {
       thought = getAgent()?.think('', { stream: true, quiet: true }) ?? null;
     }
   }
@@ -288,15 +301,17 @@
         a.working?.(true);
         Jarvis.voiceOut?.warm?.();
         heard = null;
-        research = false; fromWeb = false; spoken = '';
+        research = false; fromWeb = false; spoken = ''; unsaid = '';
         agentish = !!e.agentish;
         if (agentish) {
           const p = a.visible ? [a.pos.x, a.pos.y - a.pos.r - 28] : cursor ? [cursor[0] + 30, cursor[1] + 26] : [innerWidth / 2, innerHeight / 3];
           Jarvis.agentHome?.hatch(p);
-        } else if (notchOn()) N().begin();
+        } else if (asking()) break;
+        else if (notchOn()) N().begin();
         else if (!listen?.open && !waveTurn) thought = a.think('', { stream: true });
         break;
       case 'thinking':
+        if (asking()) break;
         if (notchOn()) { if (!research && !agentish) N().think(e.text); break; }
         if (speech || listen?.open || research || agentish || (waveTurn && !a.visible)) break;
         if (!thought) thought = a.think('', { stream: true, quiet: true });
@@ -309,6 +324,7 @@
           panel()?.append(e.text);
           break;
         }
+        if (asking()) { if (!liveOn) unsaid += e.text; break; }
         if (capR()) {
           // An answer that turns into points moves to the card, as it does from the bubble.
           if (LISTY.test(spoken + e.text)) {
@@ -351,7 +367,7 @@
         if (!e.anim) break;
         if (notchOn()) {
           if (e.anim.tool === 'web') { fromWeb = true; if (research) { research = 'looking'; panel()?.status(webStatus(e.anim)); break; } }
-          N().tool(toolWords(e.anim));
+          if (!asking()) N().tool(toolWords(e.anim));
           break;
         }
         endTalk();
@@ -369,7 +385,7 @@
       // A drawing's next segment (beats with their places already on screen), or clearing what's drawn.
       case 'draw':
         endTalk();
-        if (notchOn()) N().yieldTo('Showing you');
+        if (notchOn() && !asking()) N().yieldTo('Showing you');
         Jarvis.ink?.play(e);
         break;
       case 'ink_clear': Jarvis.ink?.clear(e); break;
@@ -422,7 +438,8 @@
         endTalk();
         reportSaid(e.speech);
         for (const j of [current, ...jobs]) if (j && j.result === undefined) settle(j.id, true);
-        if (capR()) N().fail(e.message);
+        if (asking()) unsaid = e.message;
+        else if (capR()) N().fail(e.message);
         else if (notchOn()) N().close();
         else a.say(e.message, { mood: 'concerned' });
         break;
@@ -439,7 +456,7 @@
     if (m.type === 'state' && m.state === 'listening') {
       hearing = true;
       dropAutoListen();
-      if (ask) finishAsk(null);
+      if (ask) finishAsk(null, { show: false });
       endTalk();
       heard = null;
       panel()?.close();
@@ -501,7 +518,7 @@
       liveFresh = m.state === 'connecting';
       if (notchOn()) { N().listen(); return; }
       listen?.close(); listen = null; open();
-    } else if (m.state === 'thinking') { if (notchOn()) N().think(); else listen?.processing(); }
+    } else if (m.state === 'thinking') { if (notchOn()) { if (!asking()) N().think(); } else listen?.processing(); }
   }
 
   // Moved to the screen the cursor is on: drop the sidekick from its old spot and hold messages until
@@ -516,7 +533,7 @@
   window.__jarvisMoved = () => {
     dropAutoListen();
     const a = getAgent();
-    if (ask) finishAsk(null);
+    if (ask) finishAsk(null, { show: false });
     endTalk(); listen?.close(); listen = null;
     if (a?.visible) a.hide({ instant: true });
     Jarvis.notch?.close();

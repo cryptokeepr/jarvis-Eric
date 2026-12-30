@@ -61,10 +61,10 @@ const srv = await realtimeServer();
 const provider = { url: srv.url, headers: (k) => ({ Authorization: `Bearer ${k}` }), session: ({ instructions, tools, voice, lang }) => ({ instructions, tools, lang, audio: { output: { voice } } }) };
 const now = { voice: 'v1', lang: 'ar-SA', idle: 60 };
 
-function setup({ key = 'k', answer = null, tools = [], longest, ...opts } = {}) {
+function setup({ key = 'k', answer = null, tools = [], longest, asking, ...opts } = {}) {
   const r = { uis: [], sends: [], asks: [], logs: [], learned: null, idled: 0, classic: 0 };
   r.call = createLiveCall({
-    mode: () => ({ ...FISH_CALL, idleSecs: () => now.idle }), longest,
+    mode: () => ({ ...FISH_CALL, idleSecs: () => now.idle }), longest, asking,
     makeBrain: async (emit) => createLiveBrain({ line: createFishLine, emit, key, provider, tools, system: () => 'You are JARVIS.', voice: () => now.voice, replyLang: () => now.lang, ...opts }),
     ui: (m) => r.uis.push(m), send: (m) => r.sends.push(m), ask: async (o) => { r.asks.push(o); return answer; }, toClassic: () => { r.classic++; },
     log: (k, d) => r.logs.push([k, d]), onEnd: (m) => { r.learned = m; }, onIdle: () => { r.idled++; },
@@ -224,6 +224,15 @@ const results = (c) => c.got.filter((m) => m.item?.type === 'function_call_outpu
   const tv = setup({ longest: 200 }), t = await tv.open();
   t.say({ type: 'input_audio_buffer.speech_started' });
   await until(() => t.closed, 'the TV call to end');
+  // A tool at work holds it; one that only waits for a yes doesn't, but the question gets the whole silence to be answered.
+  let open = 0, aborted = false;
+  const asks = setup({ asking: () => open, tools: [tool('use_connection', (a, ctx) => new Promise((ok) => { ctx.signal.addEventListener('abort', () => { aborted = true; ok(''); }); }))] }), q = await asks.open();
+  q.say(says.start); q.say(says.stop); q.say(reply('r1')[0]); q.say(calls('c1', 'use_connection', {})); q.say(reply('r1')[1]); q.say(words('Read those pages.'));
+  await until(() => asks.logs.some(([k]) => k === 'tool'), 'the tool');
+  await nap(1500); assert.equal(asks.call.open, true, 'at work');
+  open = 1; const t0 = Date.now();
+  await until(() => q.closed, 'the hang-up over the question');
+  assert.ok(Date.now() - t0 >= 500, 'not the moment it is asked'); assert.equal(asks.end().why, 'idle'); assert.equal(aborted, true, 'what waited is cancelled');
   now.idle = 60;
 }
 { // Each way it is refused or lost says its own reason, offers Classic and leaves nothing open.

@@ -1587,7 +1587,7 @@ const liveCall = createLiveCall({
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ ...shared, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()) });
   },
-  ui, send, ask, anim: (name) => anim(name),
+  ui, send, ask, asking: () => yesNos, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
@@ -1907,10 +1907,12 @@ const stallMessage = () => appLine('stalled', PROVIDER_LABELS[config.provider]);
 // ---------- asking the user (input bubble in the overlay) ----------
 let askSeq = 0;
 const pending = new Map();
-let askQueued = null;
+let askQueued = null, yesNos = 0; // yesNos: Allow questions open or waiting their turn
 function ask(opts, signal) {
   askQueued ??= oneYesNoAtATime(showAsk);
-  return askQueued(opts, signal);
+  const answer = askQueued(opts, signal);
+  if (opts?.choices) { yesNos++; answer.then(() => {}, () => {}).then(() => { yesNos--; }); }
+  return answer;
 }
 function showAsk(opts, signal) {
   const id = `a${++askSeq}`;
@@ -1918,7 +1920,11 @@ function showAsk(opts, signal) {
   // The setup guide has no buttons: its answer box takes a typed y.
   if (onboarding && opts.choices) opts = { ...opts, placeholder: `${opts.placeholder} Type y to allow.` };
   to({ kind: 'ask', id, ...opts });
-  return new Promise((resolve) => {
+  const at = Date.now();
+  let yesNo = !!opts.choices;
+  if (yesNo) logLine('ask', { id }); // that it was asked and how it ended, never what
+  return new Promise((done) => {
+    const resolve = (text) => { if (yesNo) logLine('ask_end', { id, yes: !!text, ms: Date.now() - at }); yesNo = false; done(text); };
     pending.set(id, resolve);
     // Another route finished first (e.g. the OAuth callback server): close the input bubble.
     signal?.addEventListener('abort', () => { pending.delete(id); to({ kind: 'cancel_ask', id }); resolve(null); }, { once: true });
