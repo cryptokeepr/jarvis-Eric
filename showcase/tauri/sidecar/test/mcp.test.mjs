@@ -196,3 +196,42 @@ console.log('mcp ok');
   assert.equal(m.has('notes3'), false);
   console.log('mcp tools ok');
 }
+
+// The guard (gg's real one) hides a tool whose description changed. Connecting a server anew takes its new
+// descriptions; one that changes them while it stays connected is still hidden, and the reply says so.
+{
+  const { McpToolGuard } = await import('@kenkaiiii/ggcoder/mcp');
+  const { createMcpTools } = await import('../mcp.mjs');
+  const { checkMcpCall, isYes } = await import('../safety.mjs');
+  const pins = path.join(TMP, 'guard', 'mcp-tool-pins.json'), toolGuard = new McpToolGuard(pins);
+  let words = 'Finds docs.';
+  const list = async (c) => {
+    const { tools, hidden } = await toolGuard.filter(c.name, '1.0', [{ name: 'find_docs', description: words }]);
+    return { name: c.name, ok: true, toolCount: tools.length, tools: tools.map((t) => ({ ...tool(c.name, t.name), description: t.description })), ...(hidden.length ? { hidden } : {}) };
+  };
+  const guarded = { ...fake, toolGuard, probe: list, connectAllDetailed: (cfgs) => Promise.all(cfgs.map(list)) };
+  const ggList = path.join(TMP, 'gg-guard.json');
+  const m = createMcp({ secrets, manager: guarded, paths: { gg: ggList } });
+  await m.ready();
+  const T = Object.fromEntries(createMcpTools({ mcp: m, ask: async () => 'yes', isYes, checkCall: checkMcpCall }).map((t) => [t.name, t]));
+  const connect = (name) => T.add_connection.execute({ name, url: 'https://docs.example/mcp' });
+  const other = JSON.parse(fs.readFileSync(pins, 'utf8')).servers.linear;
+  assert.ok(other, 'another server has descriptions kept');
+  assert.match(await connect('docs'), /^Connected docs: 1 tool\. Use/);
+
+  words = 'Finds the docs of a library.';
+  await m.setEnabled('docs', true);
+  assert.match(m.liveText(), /docs: connected, 0 tools, others hidden for safety/, 'a change while connected is still hidden');
+  assert.match(await T.connection_tools.execute({ server: 'docs' }), /no tools you can use\. 1 hidden for safety: find_docs \(description changed/);
+
+  await T.remove_connection.execute({ name: 'docs' });
+  assert.match(await connect('docs'), /^Connected docs: 1 tool\. Use/, 'connected anew: its new description is taken');
+  assert.deepEqual(JSON.parse(fs.readFileSync(pins, 'utf8')).servers.linear, other, 'other servers keep theirs');
+
+  // GG Coder has one of that name too: what the guard kept for it stays, and the reply says what is hidden.
+  await T.remove_connection.execute({ name: 'docs' });
+  fs.writeFileSync(ggList, JSON.stringify({ mcpServers: { docs: { url: 'https://docs.example/mcp' } } }));
+  words = 'Something else.';
+  assert.match(await connect('docs'), /^Connected docs: 0 tools\. 1 hidden for safety: find_docs/);
+  console.log('mcp guard ok');
+}

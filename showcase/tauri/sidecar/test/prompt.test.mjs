@@ -108,10 +108,11 @@ assert.match(side, /Scheduled jobs \(update_job changes them\)/, 'the memory sec
 assert.match(side, /Skills you've learned \(use_skill reads the steps\)/, 'the memory section lists the skills');
 assert.match(side, /Skills: when a request matches one in the Skills part of the memory section, call use_skill first and follow it\./, 'the prompt says to use a matching skill');
 assert.match(tools, /when \$\{userName\} says "remember how to do this"/, 'save_skill says when to save one');
-// Connections: add_connection's description says how to find and add a server and that keys come through the chat
-// input; the live state lists them.
+// Connections: add_connection's description says how to find and add a server and that keys come through a field
+// of its own; the live state lists them.
 const mcpSrc = readFileSync(fileURLToPath(new URL('../mcp.mjs', import.meta.url)), 'utf8');
 assert.match(mcpSrc, /search the web for "<service> MCP server", prefer the service's own remote https address[^`]*Never ask for a key in your reply/, 'add_connection says how to connect something');
+assert.match(mcpSrc, /Only this tool opens that field[^`]*Never tell them to paste a key in the chat\./, 'and where a key goes');
 assert.ok(!/^Connections: /m.test(side), 'no second copy of it in the prompt');
 assert.match(side, /- Connections \(connection_tools shows a server's tools, use_connection calls one\)/, 'the live state lists the connections');
 assert.match(side, /A skill is installed with install_skill, never add_connection\./, 'a skill is not a connection');
