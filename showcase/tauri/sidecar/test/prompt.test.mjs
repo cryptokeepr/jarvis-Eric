@@ -178,3 +178,5 @@ assert.match(side, /A skill never stands in for a built-in tool: a request to dr
 assert.match(side, /use_skill returns the whole skill: never read its SKILL\.md again with read_file/, 'no second read of a skill');
 assert.match(tools, /This is the whole skill: don\\?'t read its SKILL\.md with read_file\./, 'use_skill says it returns everything');
 console.log('prompt rules for sends and skills ok');
+// Cookies: never accepted for them unasked, but a plain request to accept is clicked (the app asks), not refused.
+assert.match(side, /never accept on their behalf\)[^\n]*When they ask you to accept them on this page[^\n]*click the accept button with act_in_app at once, and the app asks them/);
