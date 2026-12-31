@@ -214,6 +214,9 @@ export const imageBlock = async (file, mediaType) => {
 };
 
 // deps: what the tools need from the app (settings, overlay, input bubble, menu). State lives per instance.
+const MAC = process.platform === 'darwin';
+// macOS's shortcut for a full screen window, in either order.
+const FULL_SCREEN_KEY = /^(?:(?:ctrl|control)\+(?:cmd|command)|(?:cmd|command)\+(?:ctrl|control))\+f$|^(?:fn|globe)\+f$/i;
 const BROWSERS = /^(browser|safari|google chrome|chrome|arc|firefox|microsoft edge|edge|brave browser|brave|opera|vivaldi)$/i;
 const ADDRESS = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
 /** The web address an act_in_app call only types into a browser's address bar (then Return, then maybe a wait), or null. */
@@ -340,7 +343,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   const hands = (...args) => invokeHands(args);
   // spoke: they said something new. Only scrolling on and on ends at that, and still answers.
-  async function invokeHands(args, signal, spoke) {
+  // inFront: the app is brought to the front first, for what does nothing in one behind (full screen).
+  async function invokeHands(args, signal, spoke, inFront = false) {
     signal?.throwIfAborted();
     if (!HANDS) throw new Error('This needs the Jarvis app.');
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
@@ -358,6 +362,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     let r;
     const cooperative = acting && signal && process.platform === 'darwin' && !HANDS.endsWith('.mjs');
     const cancellation = cooperative ? { stopAtBoundary: spoke && /"keep_going":true/.test(args[1]) ? AbortSignal.any([signal, spoke]) : signal, env: { ...process.env, JARVIS_CANCEL_STDIN: '1' } } : { signal };
+    if (inFront) cancellation.env = { ...process.env, ...cancellation.env, JARVIS_BG: '0' };
     try { r = await runHands(args, { timeout: 120_000, onLine, ...cancellation }); signal?.throwIfAborted(); } finally { if (acting) ui({ kind: 'hands', on: false }); }
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
@@ -686,6 +691,40 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // Words read off a window's pixels (ocr-find): text in canvases and images too, which accessibility never sees.
   // Exact boxes in screen points; [] when it isn't there (or the helper can't read it).
   const ocrFind = async (where, find) => (await hands('ocr-find', where, String(find), 'all').catch(() => null))?.matches ?? [];
+  // A window made to fill the screen (on: true), put back (false), or whichever it isn't (null), and measured: "make it
+  // full screen" was pressed as "f", which is a video's shortcut, and said to be done over a window that hadn't moved.
+  async function fullScreen(where, on, ctx) {
+    // A full screen Chrome is two windows: a strip with its tabs at the top, gone once it's put back, and the page
+    // below it. The page is the one measured.
+    let was = (await hands('locate', where)).window;
+    const own = ((await hands('windows').catch(() => null))?.windows ?? []).filter((w) => w.app === was.app);
+    const strip = (s, w) => s.id !== w.id && !s.title && s.bounds[1] === 0 && s.bounds[3] <= 200 && s.bounds[0] === w.bounds[0] && s.bounds[2] === w.bounds[2] && w.bounds[1] <= s.bounds[3];
+    was = own.find((w) => strip(was, w)) ?? was;
+    const spec = `window:${was.id}`, area = (b) => b[2] * b[3];
+    const done = (b) => `Checked: ${was.app}'s window ${b ? 'now fills the screen' : "isn't full screen now"}.`;
+    // Only a full screen window covers the menu bar's corner.
+    if (on && ((was.bounds[0] === 0 && was.bounds[1] === 0) || own.some((s) => strip(s, was)))) return `${was.app}'s window already fills the screen; nothing was changed.`;
+    const press = async (from) => {
+      await invokeHands(['act', JSON.stringify({ steps: [{ do: 'key', key: 'ctrl+cmd+f' }], window: was.id })], ctx?.signal, undefined, true);
+      // It grows over about a second, off the window list for part of it.
+      let seen = false;
+      for (let i = 0; i < 16; i++) {
+        await new Promise((ok) => setTimeout(ok, 250));
+        ctx?.signal?.throwIfAborted();
+        const b = (await hands('locate', spec).catch(() => null))?.window?.bounds;
+        if (b && area(b) !== area(from)) return b;
+        seen = !!b;
+      }
+      if (!seen) throw new Error(`The shortcut was pressed, but ${was.app}'s window couldn't be found again to check. take_screenshot and look before telling ${userName} how it went.`);
+      return null;
+    };
+    const now = await press(was.bounds);
+    if (!now) throw new Error(`${was.app}'s window is still the same size: it is NOT full screen${on === false ? ' or was not changed back' : ''}. Tell ${userName} it didn't work; never say it did. Some windows can't be made full screen.`);
+    const grew = area(now) > area(was.bounds);
+    // It was that way already and the shortcut turned it round: once more puts it back.
+    if (on !== null && grew !== on) { await press(now); return `${was.app}'s window was already ${on ? 'full screen' : 'not full screen'}; it is as it was.`; }
+    return done(grew);
+  }
   // Runs an act plan. A click_text the helper found no such text for (a page drawn in a canvas, like Google Docs,
   // has none in accessibility) is looked for in the window's pixels instead: one match, and the rest of the plan
   // runs from a click on the middle of those words, with the real cursor (a click without it presses the element
@@ -1064,13 +1103,14 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: `Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll, or when the user asks to scroll: ${PANE_HELP}{do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Never accept cookies, terms or a permission for them on your own, by its words or by click_at: if a cookie banner is in the way, press its reject or close button, or ask them. When they ask you to accept, click it with click_text right away; the app asks them. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.`,
+        description: `Do things in another app for the user: ${MAC ? "{do:'full_screen'} makes the window fill the screen (on: false puts it back) and checks that it did: use it for 'make it full screen' or 'make the screen bigger', in a call of its own, never the key f, which is only for a video that is playing. " : ''}click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. For a search in an already-open site such as YouTube, first read_window with target 'front', then use target 'current': fill the in-page search field by the id you just read (send id as a number) and press Return. Leave the address bar alone. Check that the same page now shows the search results. If the page or search field cannot be verified, stop instead of opening a new tab. Use a search URL only when the user asks to open one or no current page was requested or available. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll, or when the user asks to scroll: ${PANE_HELP}{do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Never accept cookies, terms or a permission for them on your own, by its words or by click_at: if a cookie banner is in the way, press its reject or close button, or ask them. When they ask you to accept, click it with click_text right away; the app asks them. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.`,
         parameters: z.object({
           target: z.string().optional(),
           steps: z.array(z.object({
             // read_window and take_screenshot aren't steps (the result already shows the window), but models put them
             // in anyway; they're dropped instead of failing the whole call.
-            do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
+            do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot', ...(MAC ? ['full_screen'] : [])]),
+            ...(MAC ? { on: z.boolean().optional() } : {}),
             id: z.number().int().optional(), field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
             key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(), ...(PANE_HELP ? { pane: z.enum(['message', 'list', 'pdf']).optional(), keep_going: z.boolean().optional(), page: z.number().int().optional(), heading: z.number().int().optional() } : {}),
             x: z.number().optional(), y: z.number().optional(), seconds: z.number().optional(),
@@ -1086,6 +1126,18 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
           if (!steps.length) return readWindow(asked === 'current' ? 'front' : asked, ctx);
           if (!allowActions()) throw new Error(actionsOff);
+          // Full screen, by its step or its shortcut: after anything else in the call, and measured.
+          const full = MAC ? steps.filter((s) => s.do === 'full_screen' || (s.do === 'key' && FULL_SCREEN_KEY.test(String(s.key ?? '').replace(/\s/g, '')))).at(-1) : null;
+          if (full) {
+            const rest = steps.filter((s) => s.do !== 'full_screen' && s !== full);
+            const first = rest.length ? `${await tools.find((x) => x.name === 'act_in_app').execute({ target, steps: rest }, ctx)}\n` : '';
+            agentChangesScreen();
+            const seen = lastRead?.turn === turn && asked === 'current' ? `window:${lastRead.win}` : null;
+            const said = await fullScreen(seen ?? (/^(front|current)$/.test(asked) ? 'front' : asked.startsWith('window:') ? asked : `app:${asked}`), full.do === 'key' ? null : full.on !== false, ctx);
+            if (lastShot) lastShot.used = true;
+            lastRead = null; // where everything was has moved
+            return `${first}${said}`;
+          }
           await askWhichTab(ctx);
           if (steps.some((s) => CHANGING.has(s.do))) agentChangesScreen();
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly

@@ -15,6 +15,15 @@ const swap = ${JSON.stringify(path.join(dir, 'front.json'))};
 const win = fs.existsSync(swap) ? JSON.parse(fs.readFileSync(swap, 'utf8')) : { id: 7, app: 'TextEdit', title: 'notes.txt', bounds: [0, 0, 800, 600] };
 let o = { ok: true, window: win };
 if (a[0] === 'act') { const p = JSON.parse(a[1]); o = p.app === 'NoSuchAppJarvisTest' ? { ok: false, error: 'No matching window is open.' } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
+// The full screen shortcut, on a window that can (sizes: its own, then the whole screen) and only in front, as on a real Mac.
+if (a[0] === 'act' && win.sizes && process.env.JARVIS_BG === '0' && JSON.parse(a[1]).steps.some((s) => s.key === 'ctrl+cmd+f')) fs.writeFileSync(swap, JSON.stringify({ ...win, bounds: win.sizes[win.bounds[2] === win.sizes[0][2] ? 1 : 0] }));
+// Chrome made full screen: its tabs are a window of their own, in front of the page's.
+if (win.split && fs.existsSync(swap)) {
+  const page = JSON.parse(fs.readFileSync(swap, 'utf8')), big = page.bounds[2] === 1680, tabs = { id: 10, app: 'Chrome', title: '', bounds: [0, 0, 1680, 132] };
+  if (a[0] === 'windows') o = { ok: true, windows: big ? [tabs, page] : [page] };
+  if (a[0] === 'locate') o = a[1] === 'window:' + page.id ? { ok: true, window: page } : a[1].startsWith('window:') ? { ok: false, error: 'No matching window is open.' } : { ok: true, window: big ? tabs : page };
+  if (win.lost && a[0] === 'locate' && a[1].startsWith('window:')) o = { ok: false, error: 'No matching window is open.' };
+}
 // Live progress on stderr, as the real helpers write it: where each step lands, what it types, when it takes the cursor.
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   for (const d of [{ ev: 'start', window: win, steps: 3 }, { ev: 'step', i: 0, do: 'click', label: 'Save', bounds: [100, 200, 80, 24] }, { ev: 'step', i: 1, do: 'key', label: 'cmd+a' },
@@ -46,6 +55,34 @@ assert.ok(!calls().some((c) => c[0] === 'capture'), 'no window pictures taken wh
 // Regression: only a read_window step failed the call; it reads the window instead.
 assert.match(await tool('act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'read_window' }] }, ctx), /^TextEdit — notes\.txt/);
 assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length === 0), 'no empty act sent');
+
+// Full screen: "f" was pressed (a video's shortcut) and said to be done. The window is measured: it says so only when it grew.
+if (process.platform === 'darwin') {
+  const frontFile = path.join(dir, 'front.json'), small = [200, 50, 900, 700], whole = [0, 0, 1680, 1050], sizes = [small, whole];
+  const put = (o) => { fs.writeFileSync(frontFile, JSON.stringify({ id: 9, app: 'Chrome', title: 'Shop', ...o })); fs.writeFileSync(log, ''); };
+  const now = () => JSON.parse(fs.readFileSync(frontFile, 'utf8')).bounds, sent = () => calls().filter((c) => c[0] === 'act').map((c) => JSON.parse(c[1]));
+  const go = (steps, target = 'Chrome') => tool('act_in_app').execute({ target, steps }, ctx);
+  put({ bounds: small, sizes });
+  assert.match(await go([{ do: 'full_screen' }]), /Checked: Chrome's window now fills the screen/); assert.deepEqual(now(), whole);
+  assert.deepEqual(sent(), [{ steps: [{ do: 'key', key: 'ctrl+cmd+f' }], window: 9 }]);
+  assert.match(await go([{ do: 'full_screen' }]), /already fills the screen; nothing was changed/); assert.deepEqual(now(), whole);
+  assert.match(await go([{ do: 'full_screen', on: false }], 'front'), /isn't full screen now/); assert.deepEqual(now(), small);
+  assert.match(await go([{ do: 'full_screen', on: false }]), /already not full screen; it is as it was/); assert.deepEqual(now(), small);
+  assert.match(await go([{ do: 'key', key: 'Cmd + Ctrl + F' }]), /now fills the screen/, 'by its shortcut too');
+  put({ bounds: small, sizes });
+  assert.match(await go([{ do: 'key', key: 'escape' }, { do: 'full_screen' }]), /key[^]*now fills the screen/, 'after the rest'); assert.equal(sent().length, 2);
+  // Regression: put back, it was said to have failed, as the tabs' window that was measured had gone.
+  const page = [0, 88, 1680, 962];
+  put({ bounds: page, sizes: [small, page], split: true });
+  assert.match(await go([{ do: 'full_screen' }], 'front'), /already fills the screen/); assert.deepEqual(now(), page);
+  assert.match(await go([{ do: 'full_screen', on: false }], 'front'), /isn't full screen now/); assert.deepEqual(now(), small); assert.equal(sent().at(-1).window, 9);
+  assert.match(await go([{ do: 'full_screen' }], 'front'), /now fills the screen/); assert.deepEqual(now(), page);
+  put({ bounds: small, sizes, split: true, lost: true });
+  await assert.rejects(go([{ do: 'full_screen' }]), /couldn't be found again to check[^]*take_screenshot/);
+  put({ bounds: small });
+  await assert.rejects(go([{ do: 'full_screen' }]), /still the same size: it is NOT full screen[^]*never say it did/);
+  fs.rmSync(frontFile);
+}
 
 // Use the in-page field of the observed YouTube tab, and fail if the browser switches tabs.
 {
