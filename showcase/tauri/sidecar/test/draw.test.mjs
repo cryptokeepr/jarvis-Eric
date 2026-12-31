@@ -455,6 +455,21 @@ console.log('shape radius tests: passed');
   const b = DrawArgs.parse({ say: 'WWII timeline', beats: [{ marks: [{ kind: 'point', at: { text: 'Start' } }] }, { say: 'The end.', marks: [] }] });
   assert.deepEqual(b.beats.map((x) => x.say), ['WWII timeline', 'The end.'], "the call's line goes on its first beat");
 }
+{ // Gemini Live names the card by its kind, its rows run together: it is drawn, on the call, a beat or a mark. Data nothing reads is said.
+  const flat = { columns: ['Name', 'Price'], rows: ['Fig', '3', 'Plum', '2'] }, mark = { kind: 'table', columns: ['Name', 'Price'], rows: [['Fig', '3'], ['Plum', '2']] };
+  for (const a of [{ table: flat, beats: [{ say: 'Here.', marks: [] }] }, { table: flat, beats: [{ say: 'Here.' }, { say: 'Bye.', marks: [] }] }, { beats: [{ say: 'Here.', table: flat }] },
+    { beats: [{ say: 'Here.', marks: [{ table: flat }] }] }, { say: 'Here.', table: flat }, { beats: [{ say: 'Here.', marks: [{ kind: 'table', ...flat }] }] }, { say: 'Here.', table: { ...flat, columns: '"Name", "Price"', rows: '["Fig", "3"], ["Plum", "2"]' } }]) {
+    const got = DrawArgs.parse(a);
+    assert.deepEqual([got.beats[0].say, got.beats[0].marks], ['Here.', [mark]], JSON.stringify(a)); assert.deepEqual(checkDraw(got), []);
+  }
+  assert.deepEqual(DrawArgs.parse({ beats: '', marks: '', say: 'Here.', kind: 'table', columns: '["Name", "Price"]', rows: '["Fig", "3"], ["Plum", "2"]' }).beats, [{ say: 'Here.', marks: [mark] }], "Fish's, without the outer brackets");
+  const ring = { kind: 'ring', at: { text: 'Total' } };
+  assert.deepEqual(DrawArgs.parse({ table: flat, beats: [{ say: 'x', marks: [ring] }] }).beats[0].marks, [ring, mark], 'next to what is there');
+  assert.ok(!DrawArgs.safeParse({ table: { ...flat, rows: ['Fig', '3', 'Plum'] }, beats: [{ say: 'x', marks: [] }] }).success, 'rows that do not come out even');
+  const lost = DrawArgs.safeParse({ data: flat, beats: [{ say: 'x', marks: [] }] });
+  assert.match(lost.error.issues[0].message, /Nothing was drawn: data isn't read there[^\n]*kind: 'table'/);
+  assert.ok(DrawArgs.safeParse({ card_size: 'large', table: '', beats: [{ say: 'Only a line.', marks: [] }] }).success, 'a caption alone is fine');
+}
 { // Fish Audio's model writes a table on the call itself, its lists as text: it is drawn, not dropped with only the captions shown.
   const table = { kind: 'table', heading: 'Fruit', columns: '["Name", "Price"]', rows: '[["Fig", "3"], ["Plum", "2"]]' };
   const mark = { kind: 'table', title: 'Fruit', columns: ['Name', 'Price'], rows: [['Fig', '3'], ['Plum', '2']] };

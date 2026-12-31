@@ -94,14 +94,25 @@ function placeMark(m) {
 }
 // A list written as text ("[\"a\", \"b\"]"), as Fish Audio's model sends it.
 const LISTS = new Set(Object.entries(Mark.shape).filter(([, t]) => t.safeParse([]).success).map(([k]) => k));
-const listOf = (v) => { try { const x = typeof v === 'string' ? JSON.parse(v) : v; return Array.isArray(x) ? x : v; } catch { return v; } };
+const json = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
+// Its outer brackets may be missing: ["a", "1"], ["b", "2"].
+const listOf = (v) => { if (typeof v !== 'string' || !v.trim()) return v; const x = json(v) ?? json(`[${v}]`); return Array.isArray(x) ? x : v; };
+// Rows run together in one list (Gemini Live): cut into one per row, when they come out even.
+const rowsOf = (rows, n) => (n >= 2 && rows?.length && rows.length % n === 0 && rows.every((c) => typeof c === 'string') ? Array.from({ length: rows.length / n }, (_, i) => rows.slice(i * n, i * n + n)) : rows);
 // The kind left out: what only one kind has says which it is, and a place on screen alone is a ring round it.
 const OWN = [['rows', 'table'], ['bars', 'bars'], ['nodes', 'flow'], ['events', 'timeline'], ['branches', 'mindmap'], ['questions', 'quiz'], ['items', 'list']];
 const kindOf = (m) => m.kind ?? (KINDS.includes(m.type) ? m.type : OWN.find(([k]) => Array.isArray(listOf(m[k])))?.[1] ?? (hasAt(m.at) ? 'ring' : undefined));
+// A card under its kind's name, {table: {columns, rows}} (Gemini Live), on the call, a beat or a mark: made a mark. It was
+// dropped, and the drawing counted as done with only its caption shown.
+const named = (o) => CARDS.filter((k) => isObj(o[k])).map((k) => ({ ...o[k], kind: k }));
+const unnamed = (o) => Object.fromEntries(Object.entries(o).filter(([k, v]) => !(CARDS.includes(k) && isObj(v))));
+const lift = (b) => { const own = isObj(b) ? named(b) : [], marks = own.length ? listOf(b.marks || []) : null; return Array.isArray(marks) ? { ...unnamed(b), marks: [...filled(marks), ...own] } : b; };
 function tidyMark(raw) {
   if (!isObj(raw)) return raw;
+  if (raw.kind == null && named(raw).length === 1) raw = { ...unnamed(raw), ...named(raw)[0] };
   raw = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, LISTS.has(k) ? listOf(v) : v]));
   const kind = kindOf(raw);
+  if (kind === 'table' && Array.isArray(raw.rows) && Array.isArray(raw.columns)) raw = { ...raw, rows: rowsOf(raw.rows, raw.columns.length) };
   const m = placeMark(raw.kind == null && kind ? { ...raw, kind } : raw);
   if (['list', 'table', 'bars'].includes(m.kind) && !m.title && typeof m.heading === 'string') return { ...m, title: m.heading.slice(0, 60) };
   if (m.kind === 'button' && !m.text && typeof m.label === 'string') return { ...m, text: m.label };
@@ -111,8 +122,9 @@ function tidyMark(raw) {
 const filled = (marks) => (Array.isArray(marks) ? marks.filter((m) => !isObj(m) || Object.keys(m).length) : marks); // Gemini Live leaves an empty {} where the mark goes
 function tidyBeat(b) {
   if (!isObj(b)) return b;
+  b = lift(b);
   const extra = loose(b, BEAT_KEYS), own = kindOf(extra);
-  let marks = filled(listOf(b.marks ?? []));
+  let marks = filled(listOf(b.marks || []));
   if (Object.keys(extra).length && Array.isArray(marks)) {
     if (!marks.length && own) marks = [{ ...extra, kind: own }];
     else if (marks.length === 1 && isObj(marks[0]) && !kindOf(marks[0]) && own) marks = [{ ...extra, ...marks[0], kind: own }];
@@ -123,6 +135,11 @@ function tidyBeat(b) {
 }
 export function tidyDraw(a) {
   if (!isObj(a)) return a;
+  const cards = named(a);
+  if (cards.length) {
+    const beats = listOf(a.beats), first = Array.isArray(beats) && isObj(beats[0]) ? lift(beats[0]) : {}, marks = listOf(first.marks || []);
+    if (Array.isArray(marks)) a = { ...unnamed(a), beats: [{ ...first, marks: [...filled(marks), ...cards] }, ...(Array.isArray(beats) ? beats.slice(1) : [])] };
+  }
   const extra = loose(a, CALL_KEYS), own = kindOf(extra);
   const whole = KINDS.includes(own); // whole: a mark written on the call itself
   if (!listOf(a.beats)?.length && whole) a = { ...a, beats: [{}] };
@@ -137,7 +154,18 @@ export function tidyDraw(a) {
 }
 const Beat = z.object({ say: z.string().max(240), marks: z.array(Mark).max(LIMITS.marks), wait: z.enum(['click', 'hover']).optional() });
 const Edit = z.object({ do: z.enum(['recolor', 'move', 'erase', 'clear']), part: z.string().max(8).optional(), tone: z.enum(TONES).optional(), dx: num.optional(), dy: num.optional() });
-export const DrawArgs = z.preprocess(tidyDraw, z.object({
+// Data left where nothing reads it, and nothing else to draw: said, so it's sent again, rather than only its caption shown.
+function lostData(raw, a) {
+  if (!isObj(raw) || !Array.isArray(a?.beats) || a.edit?.length || a.beats.some((b) => !isObj(b) || !Array.isArray(b.marks) || b.marks.length)) return null;
+  const data = (o, keep) => Object.entries(isObj(o) ? loose(o, keep) : {}).filter(([, v]) => (isObj(v) || Array.isArray(v)) && Object.keys(v).length).map(([k]) => k);
+  const lost = [...new Set([...data(raw, CALL_KEYS), ...a.beats.flatMap((b) => data(b, BEAT_KEYS))])];
+  return lost.length ? `Nothing was drawn: ${lost.slice(0, 5).join(', ')} isn't read there. Put it in a beat's marks as a mark with its kind, like {kind: 'table', columns: [headings], rows: [[one cell per column]]}.` : null;
+}
+export const DrawArgs = z.preprocess((raw, ctx) => {
+  const a = tidyDraw(raw), lost = lostData(raw, a);
+  if (lost) ctx.addIssue({ code: 'custom', message: lost });
+  return a;
+}, z.object({
   target: z.string().optional(),
   beats: z.array(Beat).max(LIMITS.beats).optional(),
   edit: z.array(Edit).max(20).optional(),
