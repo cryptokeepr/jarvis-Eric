@@ -112,6 +112,19 @@ if (process.platform !== 'win32' && process.getuid?.() !== 0) { // A disk that c
   const w = memoryWords({ messages: kept[0][0], name: 'سامي' });
   assert.match(w.turns, /الإذاعة/); assert.doesNotMatch(w.turns + w.said, /فلات/);
 }
+{ // A tool cut off by the call's end (an Allow nobody answered), or cancelled in it, reads as not done.
+  const kept = []; let emit;
+  const call = createLiveCall({ makeBrain: async (e) => { emit = e; return { start() {}, stop() {}, quiet: () => true }; }, ui() {}, send() {}, ask: async () => null, toClassic() {}, onEnd: (m) => { kept.push(m); } });
+  const use = (id, name) => emit({ type: 'tool', id, name, args: { name: 'notes' } });
+  await call.toggle();
+  emit({ type: 'caption', who: 'user', text: 'Remove the notes connection please', done: true });
+  use('1', 'web_search'); emit({ type: 'toolEnd', id: '1', name: 'web_search', ok: true, output: 'Found it.' });
+  use('2', 'open'); emit({ type: 'toolEnd', id: '2', name: 'open', ok: false });
+  use('3', 'remove_connection'); emit({ type: 'caption', who: 'jarvis', text: 'I need your OK.', done: true });
+  call.hangUp('idle');
+  const { turns } = memoryWords({ messages: kept[0], name: 'Sam' });
+  assert.deepEqual(turns.match(/\[tool \w+\].*/g), ['[tool result] Found it.', ...['open', 'remove_connection'].map((n) => `[tool error] ${n} was cancelled before it finished: it isn't known to be done.`)]);
+}
 
 if (process.platform === 'darwin') {
   const home = path.join(TMP, 'home'), data = path.join(home, 'data'); fs.mkdirSync(home);

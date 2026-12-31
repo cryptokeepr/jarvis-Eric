@@ -66,7 +66,9 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   let kind = LIVE_CALL;
   // The silence so far: activeAt is when something last happened, talking: the server says they are, now.
   let idleTimer = null, activeAt = 0, talking = false, loudAt = 0, graceTill = 0;
-  const working = new Set(); // the tools running
+  const working = new Map(); // the tools running: id → name
+  // For the memory pass: a tool cut off leaves no answer, and what was only asked for was then remembered as done.
+  const cutOff = (name) => ({ role: 'tool', content: [{ content: `${name} was cancelled before it finished: it isn't known to be done.`, isError: true }] });
   let asked = 0; // yes/no questions open: each holds one of them. A new one, or an answer, starts the silence over.
   const touch = () => { activeAt = now(); graceTill = 0; };
   function watchIdle() {
@@ -195,7 +197,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         log(e.type === 'cancelled' ? 'live_cancel' : 'live_' + e.type, { id: e.id, requestId: e.requestId, cause: e.cause });
         return;
       case 'tool':
-        working.add(e.id);
+        working.set(e.id, e.name);
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
@@ -204,7 +206,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         return;
       case 'toolEnd':
         working.delete(e.id);
-        messages.push({ role: 'tool', content: [{ content: String(e.output ?? ''), isError: !e.ok }] });
+        messages.push(!e.ok && e.output == null ? cutOff(e.name) : { role: 'tool', content: [{ content: String(e.output ?? ''), isError: !e.ok }] });
         // Cancelled or failed: what it held never draws (a cancelled drawing is taken off the overlay).
         if (held.has(e.id)) { if (e.ok) { held.get(e.id).answered = true; holdTimer(e.id); } else { clearTimeout(held.get(e.id).timer); held.delete(e.id); } }
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.id, isError: !e.ok } });
@@ -230,13 +232,14 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   function hangUp(why = 'tap') {
     if (opening) { dropOpening(); return true; }
     if (!brain) return false;
-    const b = brain;
+    const b = brain, open = [...working.values()];
     brain = null; call++;
     b.stop();
     wakeAfter = Math.max(now(), playEnd) + WAKE_SETTLE_MS;
     closed();
     log('live_end', { why, ...callStats(), ...(kind.log ? { ...kind.log, secs: Math.round((now() - startedAt) / 1000) } : {}) });
     keepAll();
+    messages.push(...open.map(cutOff));
     const said = messages; messages = [];
     // Quitting cuts a pass off at exit (maybe after forgetting a fact, before adding its replacement); a call where he
     // said under ~20 characters ("Hey", "Stop") has nothing to learn.
