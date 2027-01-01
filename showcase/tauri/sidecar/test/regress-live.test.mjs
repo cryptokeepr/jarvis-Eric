@@ -122,18 +122,15 @@ await cp('CP-3 Live tool call round trip: the real execute runs and its answer g
   call.hangUp();
 });
 
-await cp('CP-5 Live see the screen: a screenshot\'s image goes into the call as video, its text as the answer', async () => {
+await cp('CP-5 Live see the screen: a screenshot\'s image goes into the call inside the answer, with its text', async () => {
   const shot = tool('take_screenshot', async () => ({ content: [{ type: 'text', text: 'Screenshot of the main display.' }, { type: 'image', data: 'iVBORw0K', mediaType: 'image/png' }] }));
   const win = tool('read_window', async () => 'Notes: Groceries\n- milk');
   const { call, open } = liveCall({ tools: [shot, win] });
   const s = await open();
   callTools(s, [{ id: 'ss1', name: 'take_screenshot', args: {} }]);
   await until(() => responses(s).length === 1);
-  const vids = s.sent.filter((m) => m.realtime?.video).map((m) => m.realtime.video);
-  assert.deepEqual(vids, [{ data: 'iVBORw0K', mimeType: 'image/png' }]);
-  assert.deepEqual(responses(s)[0], { id: 'ss1', name: 'take_screenshot', response: { output: 'Screenshot of the main display.' } });
-  const imgAt = s.sent.findIndex((m) => m.realtime?.video), ansAt = s.sent.findIndex((m) => m.tool);
-  assert.ok(imgAt < ansAt, 'the picture is in the call before the answer that describes it');
+  assert.ok(!s.sent.some((m) => m.realtime?.video), 'not beside it, where it came too late to be seen');
+  assert.deepEqual(responses(s)[0], { id: 'ss1', name: 'take_screenshot', response: { output: 'Screenshot of the main display.' }, parts: [{ inlineData: { data: 'iVBORw0K', mimeType: 'image/png' } }] });
   callTools(s, [{ id: 'rw1', name: 'read_window', args: {} }]);
   await until(() => responses(s).length === 2);
   assert.deepEqual(responses(s)[1].response, { output: 'Notes: Groceries\n- milk' });

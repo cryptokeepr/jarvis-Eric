@@ -59,7 +59,7 @@ const Mark = z.object({
   flow: z.boolean().optional(), animate: z.boolean().optional(),
   columns: z.array(z.string().max(30)).max(LIMITS.columns).optional(),
   rows: z.array(z.array(z.string().max(80)).max(LIMITS.columns)).max(LIMITS.rows).optional(),
-  bars: z.array(z.object({ label: z.string().min(1).max(30), value: num, tone: z.enum(TONES).optional() })).max(LIMITS.bars).optional(),
+  bars: z.array(z.object({ label: z.string().min(1).max(30), value: num.optional(), free: z.boolean().optional(), tone: z.enum(TONES).optional() })).max(LIMITS.bars).optional(),
   unit: z.string().max(12).optional(),
   labels: z.array(z.object({ text: z.string().min(1).max(30), x: num, y: num })).max(LIMITS.labels).optional(),
   region: z.string().max(80).optional(),
@@ -99,6 +99,34 @@ const json = (s) => { try { return JSON.parse(s); } catch { return undefined; } 
 const listOf = (v) => { if (typeof v !== 'string' || !v.trim()) return v; const x = json(v) ?? json(`[${v}]`); return Array.isArray(x) ? x : v; };
 // Rows run together in one list (Gemini Live): cut into one per row, when they come out even.
 const rowsOf = (rows, n) => (n >= 2 && rows?.length && rows.length % n === 0 && rows.every((c) => typeof c === 'string') ? Array.from({ length: rows.length / n }, (_, i) => rows.slice(i * n, i * n + n)) : rows);
+// What isn't known is written as such, never drawn as 0: a price of 0 is wrong unless it's really free.
+export const MISSING = { ar: 'غير متوفر', en: 'Not available' };
+export const ARABIC = /\p{Script=Arabic}/u;
+const PRICE = /\b(?:prices?|costs?|fees?|sar|usd|aed|eur|gbp)\b|[$€£¥﷼]|سعر|اسعار|أسعار|تكلف|ثمن|ريال|ر\.\s?س|درهم|دولار/i;
+const UNKNOWN = /^(?:[-–—?؟.…\s]*|n\/?a|null|none|nil|unknown|undefined|not (?:available|found|known|listed)|unavailable|غير (?:متوفر|متوفرة|متاح|معروف|معروفة|محدد)|لا يوجد)$/i;
+const ZERO = /^[^\d٠-٩%]*[0٠]+(?:[.,٫][0٠]+)?[^\d٠-٩%]*$/;
+const missingIn = (m) => (ARABIC.test(JSON.stringify(m)) ? MISSING.ar : MISSING.en);
+const barPrices = (m) => [m.unit, m.title, m.heading, m.label].some((t) => PRICE.test(String(t ?? '')));
+/** Whether a table's cell holds a price: by its column's heading, or its row's name. */
+const priceCell = (m, row, ci) => ci > 0 && (PRICE.test(m.columns?.[ci] ?? '') || PRICE.test(String(row[0] ?? '')));
+function tidyMissing(m) {
+  if (m.kind === 'bars' && Array.isArray(m.bars)) {
+    const none = (b) => isObj(b) && 'value' in b && (b.value == null || (typeof b.value === 'string' && UNKNOWN.test(b.value.trim())));
+    // One not known: a table of the same, where that can be written. A bar would have to be some length.
+    if (m.bars.every((b) => isObj(b) && typeof b.label === 'string' && (none(b) || typeof b.value === 'number' || b.value === undefined)) && m.bars.some((b) => none(b) || b.value === undefined)) {
+      const ar = ARABIC.test(JSON.stringify(m)), price = barPrices(m), what = price ? (ar ? 'السعر' : 'Price') : ar ? 'القيمة' : 'Value';
+      const { bars, unit, tone, ...rest } = m;
+      return { ...rest, kind: 'table', columns: [ar ? 'البند' : 'Item', unit ? `${what} (${unit})` : what],
+        rows: bars.map((b) => [b.label, none(b) || b.value === undefined ? missingIn(m) : b.value === 0 && b.free ? (ar ? 'مجاني' : 'Free') : b.value.toLocaleString('en-US')]) };
+    }
+    return m;
+  }
+  if (m.kind === 'table' && Array.isArray(m.rows) && Array.isArray(m.columns)) {
+    const rows = m.rows.map((r) => (Array.isArray(r) ? r.map((c, ci) => { const t = c ?? ''; return typeof t === 'string' && priceCell(m, r, ci) && UNKNOWN.test(t.trim()) ? missingIn(m) : t; }) : r));
+    return { ...m, rows };
+  }
+  return m;
+}
 // The kind left out: what only one kind has says which it is, and a place on screen alone is a ring round it.
 const OWN = [['rows', 'table'], ['bars', 'bars'], ['nodes', 'flow'], ['events', 'timeline'], ['branches', 'mindmap'], ['questions', 'quiz'], ['items', 'list']];
 const kindOf = (m) => m.kind ?? (KINDS.includes(m.type) ? m.type : OWN.find(([k]) => Array.isArray(listOf(m[k])))?.[1] ?? (hasAt(m.at) ? 'ring' : undefined));
@@ -113,7 +141,7 @@ function tidyMark(raw) {
   raw = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, LISTS.has(k) ? listOf(v) : v]));
   const kind = kindOf(raw);
   if (kind === 'table' && Array.isArray(raw.rows) && Array.isArray(raw.columns)) raw = { ...raw, rows: rowsOf(raw.rows, raw.columns.length) };
-  const m = placeMark(raw.kind == null && kind ? { ...raw, kind } : raw);
+  const m = tidyMissing(placeMark(raw.kind == null && kind ? { ...raw, kind } : raw));
   if (['list', 'table', 'bars'].includes(m.kind) && !m.title && typeof m.heading === 'string') return { ...m, title: m.heading.slice(0, 60) };
   if (m.kind === 'button' && !m.text && typeof m.label === 'string') return { ...m, text: m.label };
   if (m.kind === 'card' && !m.text && !m.heading && typeof m.title === 'string') return { ...m, heading: m.title };
@@ -245,12 +273,16 @@ const CHECKS = {
     if (cols < 2) out.push('needs columns (2 to 6 headings).');
     if (!m.rows?.length) out.push('needs rows (each a list of cells, one per column).');
     if (cols >= 2) (m.rows ?? []).forEach((r, k) => { if (r.length !== cols) out.push(`row ${k + 1} has ${r.length} cell${r.length === 1 ? '' : 's'} but there are ${cols} columns; give every row one cell per column ("" for an empty one).`); });
+    (m.rows ?? []).forEach((r, k) => r.forEach((c, ci) => { if (priceCell(m, r, ci) && ZERO.test(c)) out.push(`row ${k + 1} ("${r[0]}") has a price of 0. If you don't have it, write "${missingIn(m)}"; if it's really free, write "${ARABIC.test(JSON.stringify(m)) ? 'مجاني' : 'free'}".`); }));
     return out;
   },
   bars(m) {
     if (!(m.bars?.length >= 2)) return ['needs bars (at least 2, each {label, value}).'];
     const out = [];
-    m.bars.forEach((b, k) => { if (!Number.isFinite(b.value) || b.value < 0) out.push(`bar ${k + 1} ("${b.label}"): value must be 0 or more (for values below zero use graph).`); });
+    m.bars.forEach((b, k) => { 
+      if (!Number.isFinite(b.value) || b.value < 0) out.push(`bar ${k + 1} ("${b.label}"): value must be 0 or more (for values below zero use graph).`);
+      else if (b.value === 0 && !b.free && barPrices(m)) out.push(`bar ${k + 1} ("${b.label}") has a price of 0. If you don't have it, leave its value out and it shows as "${missingIn(m)}" in a table; if it's really free, add free: true.`);
+    });
     if (!out.length && !m.bars.some((b) => b.value > 0)) out.push('every value is 0; at least one bar needs a value above 0.');
     return out;
   },
@@ -434,6 +466,58 @@ export async function resolveTargets(beats, look) {
   return out;
 }
 
+// ---------------------------------------------------------------- the same thing drawn twice, and a table asked for
+const digits = (t) => String(t).replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x660).replace(/٫/g, '.').replace(/٬/g, '');
+const numsIn = (t) => (digits(t).match(/\d+(?:,\d{3})*(?:\.\d+)?/g) ?? []).map((n) => +n.replace(/,/g, ''));
+const wordsIn = (t) => digits(t).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const LOOKS = new Set(['kind', 'part', 'tone', 'card_size', 'tie', 'from', 'title', 'heading', 'columns', 'unit', 'icon', 'src']);
+/** What a card shows (null for anything else), to tell a second drawing of it from another one. names: what its figures are of; about: what they
+ *  measure (title, unit, headings), a price in any currency being one thing. */
+export function drawingFacts(m) {
+  if (!CARDS.includes(m.kind)) return null;
+  const title = wordsIn(m.title ?? m.heading ?? '').join(' '), words = new Set(), nums = new Set(), names = new Set();
+  const measure = [m.unit, ...(m.columns ?? []).slice(1)].filter(Boolean).join(' '), about = new Set(wordsIn(measure));
+  if (PRICE.test(measure)) about.add('price');
+  if (m.kind === 'table') for (const r of m.rows ?? []) { names.add(wordsIn(r[0]).join(' ')); r.forEach((c, i) => { wordsIn(c).forEach((w) => words.add(w)); if (i) numsIn(c).forEach((n) => nums.add(n)); }); }
+  else if (m.kind === 'bars') for (const b of m.bars ?? []) { names.add(wordsIn(b.label).join(' ')); wordsIn(b.label).forEach((w) => words.add(w)); if (b.value > 0) nums.add(b.value); }
+  else {
+    const walk = (v) => { if (typeof v === 'string') { wordsIn(v).forEach((w) => words.add(w)); numsIn(v).forEach((n) => nums.add(n)); } else if (typeof v === 'number') nums.add(v); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!LOOKS.has(k)) walk(x); };
+    walk(m);
+  }
+  return { kind: m.kind, title, words, nums, names, about };
+}
+const shared = (a, b) => [...a].filter((x) => b.has(x)).length;
+const likeness = (a, b) => { const n = new Set([...a, ...b]).size; return n ? shared(a, b) / n : 0; };
+const FIGURES = new Set(['table', 'bars', 'list']); // the same figures are drawn as any of these
+// A number that hardly turns up twice by chance: a price or a measure, not a small count or a year.
+const telling = (n) => !Number.isInteger(n) || (n >= 100 && !(n >= 1900 && n <= 2100));
+/** Whether b draws again what a drew: a card of the same kind with (nearly) the same content,
+ *  the same names measured the same way (figures put right), or the same figures as another kind of card (bars,
+ *  then a table of the same prices; keep: that one is wanted beside it). */
+export function sameDrawing(a, b, { keep = false } = {}) {
+  if (!a || !b) return false;
+  if (a.kind !== b.kind && (keep || !FIGURES.has(a.kind) || !FIGURES.has(b.kind))) return false;
+  const retitled = !!a.title && !!b.title && a.title !== b.title, other = a.about.size > 0 && b.about.size > 0 && !shared(a.about, b.about);
+  if (!retitled && !other && likeness(a.names, b.names) >= 0.7) return true;
+  const nums = shared(a.nums, b.nums), fewest = Math.min(a.nums.size, b.nums.size);
+  if (a.kind !== b.kind) return nums >= 2 && nums / fewest >= 0.6 && ([...a.nums].filter((n) => b.nums.has(n) && telling(n)).length >= 2 || shared(a.words, b.words) > 0);
+  if (other || (fewest >= 2 && !nums)) return false; // the same names with other figures
+  const all = (f) => new Set([...f.words, ...[...f.nums].map((n) => `#${n}`)]);
+  return likeness(all(a), all(b)) >= (retitled ? 0.9 : 0.5);
+}
+const TABLE = /(?:^|[^\p{L}])(?:tables?|[وفبل]?(?:ال)?جدول|جداول|[وب]?(?:ال)?تيبل)(?![\p{L}])/iu;
+const CHART = /(?:^|[^\p{L}])(?:charts?|graphs?|bars?|diagrams?|[وب]?(?:ال)?(?:[أا]عمد[ةه]|رسم(?:ة|ه)? بياني(?:ة|ه)?|مخطط|شارت))(?![\p{L}])/iu;
+const NOT_CHART = new RegExp(`(?:^|[^\\p{L}])(?:no|not|without|instead of|don'?t|لا|مو|مش|ما|بدون|بدل|ليس)(?![\\p{L}])(?:\\s+(?:[أا]بغ[ىاي]|[أا]بي|[أا]ريد|ودي|want|a|an|the))*(?=\\s)${CHART.source}`, 'iu');
+/** Whether the last thing they said about the form was a table. texts: what they said, oldest first. */
+export function wantsTable(texts) {
+  for (const t of [...texts].reverse()) {
+    const chart = CHART.test(t) && !NOT_CHART.test(t);
+    if (chart) return false;
+    if (TABLE.test(t)) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- parts drawn so far
 const quote = (s) => `“${String(s).replace(/\s+/g, ' ').slice(0, 40)}”`;
 /** What a mark is, in a few words, for the tool result: ring “Export”, card “Compound interest”. */
@@ -507,7 +591,7 @@ export function createParts() {
       for (const b of beats) for (const m of b.marks) {
         if (SILENT.has(m.kind)) continue;
         m.part = `p${++n}`;
-        all.set(m.part, { kind: m.kind, desc: partDesc(m), screen: SCREEN.includes(m.kind) || m.kind === 'type' || (m.kind === 'button' && !!m.at) });
+        all.set(m.part, { kind: m.kind, desc: partDesc(m), facts: drawingFacts(m), screen: SCREEN.includes(m.kind) || m.kind === 'type' || (m.kind === 'button' && !!m.at) });
         ids.push(m.part);
       }
       return ids;

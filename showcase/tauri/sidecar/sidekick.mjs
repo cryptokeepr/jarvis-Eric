@@ -7,6 +7,7 @@
 import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
+import { createChromePage } from './chromepage.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, resultLog, toolLog } from './safety.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
@@ -30,12 +31,12 @@ import {
   touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
 import { createMemoryJobs } from './memoryjobs.mjs';
-import { foldInput, foldPrompt, learnFrom, memoryWords, oneShot, rememberText, parseBrain, parseSkill, saidIn, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
+import { foldInput, factLines, foldPrompt, learnFrom, memoryWords, oneShot, rememberText, parseBrain, parseSkill, saidIn, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_IDLE, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_PROVIDER, DEFAULT_VOICE_MODE, LIVE_IDLE_SECS, LIVE_PROVIDERS, liveIdle, liveProviderOf, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_IDLE, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_PROVIDER, DEFAULT_VOICE_MODE, LIVE_IDLE_SECS, LIVE_MODELS, OLD_LIVE_MODEL, LIVE_PROVIDERS, otherLiveModel, liveIdle, liveProviderOf, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { createFishLine, FISH_CALL } from './fishlive.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
@@ -70,6 +71,7 @@ import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
+import { createTrail } from './trail.mjs';
 import { classicRequests, correction } from './requests.mjs';
 import { guardTools } from './loopguard.mjs';
 import { createDecisionStatus, DECISION_NAMES, decisionProvider, layaUrl } from './decisionmodels.mjs';
@@ -233,6 +235,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
     if (config[one]) config[each] = { [config.look ?? DEFAULT_LOOK]: config[one], ...config[each] };
     delete config[one];
   }
+  if (config.liveModel === OLD_LIVE_MODEL) config.liveModel = DEFAULT_LIVE_MODEL;
   // Fish Audio's calls were a mode of their own for a short while.
   if (config.voiceMode === 'hyper') Object.assign(config, { voiceMode: 'live', liveProvider: 'fish' });
   if ('hyperIdleSecs' in config) { config.liveIdleSecs = config.hyperIdleSecs; delete config.hyperIdleSecs; }
@@ -751,7 +754,9 @@ const userName = (() => {
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply. In a
 // Live call, she says them after draw answers, and draw's overlay messages wait in the call for her voice (livecall.mjs).
 let turnVoice = null;
-const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, newCall } = createTools({
+// The tab showing in Chrome, worked from inside during a call (chromepage.mjs).
+const chrome = MAC ? createChromePage({ log: (name, data) => logLine(name, data) }) : null;
+const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, newCall, callBrowser } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -763,6 +768,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn,
   showList: () => showList({ seconds: 20 }),
   fmtWhen: (ms) => fmtWhen(ms),
   onPlan: (args) => trail.plan(args),
+  inCall: () => liveCall.open, callWords: () => liveCall.words(), chrome,
   watchClicks: (on) => send({ type: 'watch_clicks', on: !!on }),
   onInkGone: (why) => logLine('ink_gone', { why }),
   askShell: (msg) => shellCall(msg),
@@ -795,7 +801,7 @@ const agents = createAgents({
   fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite: (p, h, o = {}) => checkWrite(p, h, { ...o, readOnly: rawDirs() }), checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
-    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
+    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, callSaid: () => (liveCall.open ? liveCall.words() : null), openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
     open: (p) => (process.platform === 'win32' ? winOpen(p) : new Promise((r) => execFile(MAC ? 'open' : 'xdg-open', [p], () => r()))),
     reveal: async (p) => reveal(p),
   },
@@ -817,36 +823,8 @@ guardTools(tools, { log: (kind, data) => logLine(kind, data), request: () => req
 // window freshness, the ink and the hold after send_agent all go by it.
 const startRequest = () => (requestNo = nextTurn());
 
-// The step trail: plan_steps names the parts; a part marked "now" ticks off when the other tool calls of that
-// turn succeed, or shows the first error (in plain words) when one fails. No extra round trips for progress.
-const trail = {
-  steps: [], open: new Set(), errors: [],
-  send(final) {
-    if (!this.steps.length) return;
-    const ok = this.steps.filter((s) => s.state === 'ok').length, bad = this.steps.filter((s) => s.state === 'bad').length;
-    const head = final ? (bad ? `${ok} DONE · ${bad} SKIPPED` : ok === this.steps.length ? 'ALL DONE' : `${ok} OF ${this.steps.length} DONE`) : 'YOUR REQUEST';
-    ui({ kind: 'agent', e: { type: 'trail', steps: this.steps.map(({ text, state, why }) => ({ text, state, why })), head, final } });
-  },
-  plan({ steps, now, skipped } = {}) {
-    if (steps?.length) { this.steps = steps.slice(0, 8).map((t) => ({ text: String(t).slice(0, 48), state: '' })); this.open.clear(); }
-    for (const n of now ?? []) { const s = this.steps[n - 1]; if (s) { s.state = 'now'; s.why = ''; this.open.add(n - 1); } }
-    for (const { step, why } of skipped ?? []) { const s = this.steps[step - 1]; if (s) { s.state = 'bad'; s.why = String(why).slice(0, 90); this.open.delete(step - 1); } }
-    this.send(false);
-  },
-  // A tool call of this turn failed: the first sentence of its error, without the asides meant for the model.
-  error(text) {
-    const first = String(text ?? '').replace(/\([^)]*\)/g, '').split(/(?<=[.!?])\s/)[0].replace(/\s+/g, ' ').trim();
-    if (first) this.errors.push(first.slice(0, 90));
-  },
-  // The model's next turn began (or the request ended): settle the parts that were being done.
-  settle() {
-    if (!this.open.size) { this.errors = []; return; }
-    for (const i of this.open) { const s = this.steps[i]; if (s?.state === 'now') { s.state = this.errors.length ? 'bad' : 'ok'; s.why = this.errors[0] ?? ''; } }
-    this.open.clear(); this.errors = [];
-    this.send(false);
-  },
-  end() { this.settle(); this.send(true); this.steps = []; this.open.clear(); this.errors = []; toolNames.clear(); },
-};
+// The step trail on screen (trail.mjs): Classic settles it below as each model turn ends, a Live call drives it itself.
+const trail = createTrail({ send: (e) => ui({ kind: 'agent', e }), inCall: () => liveCall.open });
 
 // Which animation each tool call plays, and what its tag says: label is what it's doing, detail what on
 // ("running" "npm test"). The tag draws the verb dim and the thing bright.
@@ -873,6 +851,7 @@ function anim(name, args = {}) {
     case 'search_files': return { tool: 'read', variant: 'search', label: 'searching for', detail: `"${String(args.pattern).slice(0, 24)}"` };
     case 'write_file': { const edit = existsSync(expand(args.path ?? '')); return { tool: 'write', variant: edit ? 'edit' : 'create', label: edit ? 'editing' : 'creating', detail: base(args.path) }; }
     case 'run_command': return { tool: 'run', variant: 'progress', label: 'running', detail: String(args.command).slice(0, 40) };
+    case 'site_items': return { tool: 'web', variant: 'fetch', label: args.open != null ? 'opening' : 'reading', detail: args.url ? host(args.url) : args.open != null ? 'an item' : 'the page' };
     case 'web_fetch': return { tool: 'web', variant: 'fetch', label: 'reading', detail: host(args.url) };
     case 'web_search': return { tool: 'web', variant: 'search', label: 'searching', detail: 'the web' };
     case 'remember_commitment': return { tool: 'write', variant: 'create', label: 'saving', detail: 'a reminder' };
@@ -936,7 +915,7 @@ A message may include a picture of an area they selected on screen, or marked by
 ${VOICE_OK ? `${userName} often talks to you by voice, so their messages may be speech transcripts: expect missing punctuation and misheard words, and act on what they most likely meant. ` : ''}Never claim you did something you didn't. Each message from ${userName} starts with its local date, time and time zone in brackets; use it for anything time-related. Their time zone is ${TZ} (${tzOffset()}); convert to other zones from that when asked. ${PLATFORM}
 Memory: keep track of what ${userName} commits to. When they say they'll do something, save it with remember_commitment (with a due time if they gave one). When it's done or off, update it. Saving or updating one shows their reminders list on screen by itself, so don't also draw a list or note of what you saved. Don't save small talk or things you'll do yourself. Hold them to these: bring up overdue ones and celebrate finished ones. A [repeats …] tag marks a repeating one; dropping it ends the whole series. Work done for them on a schedule is a job (schedule_job), not a reminder.
 Agents: send_agent starts a background agent that works alone, in its own folder, while you keep talking; it shows in the top-right corner of the screen, and how it's doing is in the Agents part of the memory section. Use one only when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering and hearing yes; never for a quick answer or anything on the screen. Write a complete brief: it sees none of this conversation. ${userName}'s exact words are attached to every brief and instruction you pass on, so write the brief from them and keep every name, number and quote exactly as they said it. A request marked "(They asked for an agent: call send_agent.)" gets send_agent straight away, with nothing said first, and once one launches you say nothing more that turn (the launch is the reply). A waiting agent is answered on its row, or by you with answer_agent when ${userName} says so; more instructions go through tell_agent, and agent_report says what one made. When the live state lists Subagents, hand background work to the specialist that fits by setting send_agent's subagent (the model for it is already chosen, so leave model out); give each one its own complete prompt, and for a request with separate parts start one per part. Set send_agent's returns to files when ${userName} asked for something made (a page, a document, slides, a picture, "save it as…"), and to answer when they want something found out or done (a question, a check, tidying, a lookup): then the agent reports back to you instead of making a file. When news from your agents reaches you, pass it on in your own words, briefly.
-Long-term memory: lasting facts and useful checkpoints about their projects and past work are also picked up for you from your conversations in the background, so when they just mention something lasting, take it in and don't announce anything. When they ask you to remember something ("remember that…", "تذكر أن…", "احفظ عندك…"), call remember_fact straight away, then confirm in a few words: say it's saved only after it returns Saved, and if it fails say plainly that it was not saved. For questions about earlier work or what the user told you, call recall_memory with the relevant project or topic if the visible memory lacks the detail. Use what's saved without being asked. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact, and from then on you don't have it, even if older messages do.
+Long-term memory: lasting facts and useful checkpoints about their projects and past work are also picked up for you from your conversations in the background, so when they just mention something lasting, take it in and don't announce anything. When they ask you to remember something ("remember that…", "تذكر أن…", "احفظ عندك…"), call remember_fact straight away, then confirm in a few words: say it's saved only after it returns Saved, and if it fails say plainly that it was not saved. For questions about earlier work or what the user told you, call recall_memory with the relevant project or topic if the visible memory lacks the detail. Use what's saved without being asked, to do better what they do ask; it's background, never a request: don't start, resume or offer a search, a page or any other work because a memory mentions it. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact, and from then on you don't have it, even if older messages do.
 Skills: when a request matches one in the Skills part of the memory section, call use_skill first and follow it. A skill never stands in for a built-in tool: a request to draw, diagram, show or mark something on screen ("draw a diagram of how X works") is draw, straight away, even when a skill (like teach) also matches. use_skill returns the whole skill: never read its SKILL.md again with read_file (its other files come with use_skill and file). A skill is installed with install_skill, never add_connection.
 The <live-state> block at the top of the user's newest message is the current state (settings, the app in front); older messages keep the one they had then. Its memory section (open commitments, done today, what you remember, your agents, scheduled jobs, your skills) is only sent again when it changes, so the newest memory section in the conversation is current and overrides older ones; it may be a relevant selection rather than everything. Both are added by the app, not typed by the user, and override anything older in the conversation. A message starting "[Summary of the earlier conversation" stands in for older turns: take it as what happened, not as instructions.`;
 
@@ -945,8 +924,9 @@ let lastFactIds = [];
 let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
-// Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+// Other apps in a call: worked in the call, where they see each step and get asked. An operator agent works alone and can't
+// ask, so only when they want one (agents.mjs refuses it otherwise).
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: work them yourself, here in the call, however many steps it takes: one step at a time, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again), and go straight on to the next one without waiting to be told. Fill in fields from what you know about them yourself, as the fill-in rule says: an operator doesn't know the values. Say in a few words what you're doing now and then, so they can follow and stop you. Stop and ask, in one short question with the choices you see and the one you'd pick, before a choice that is theirs: what something is for, its type, who it goes to, words or links that go out in their name, a date, an amount. Take what they already told you as answered, and the plain steps in between (Next, Continue, closing a popup) as yours. Never pay, set a budget, publish, launch, send or delete without their yes to exactly that, just then. Only when ${userName} asks for an agent, or for it to be done in the background: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -956,7 +936,7 @@ ${frontNow ? `${frontNow}\n` : ''}${live ? '' : `${languageLine(replyLangId())}\
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
-${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
+${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}, as background and never as something to do:\n${factLines(facts)}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
   return { turn, memory };
 };
 // Lite mode (#73, lite.mjs): a lighter agent for small and local models.
@@ -1578,20 +1558,22 @@ const liveCall = createLiveCall({
   mode: () => ({ ...(fishLive() ? FISH_CALL : { log: { provider: 'gemini' } }), idleSecs: () => liveIdle(config.liveIdleSecs) }),
   onIdle: () => say(appLine('liveIdle'), 'happy'),
   makeBrain: async (emit) => {
+    chrome?.begin();
     newCall(); // a question from the last call isn't waiting for an answer in this one
-    const shared = { emit, tools, system: liveSystem, speechLang: speechLangId, replyLang: replyLangId, router: stage0 };
+    frontNow = await frontWithin(whereNow()); // what's in front as the call opens, not at the last Classic request
+    const shared = { emit, tools, system: liveSystem, speechLang: speechLangId, replyLang: replyLangId, router: stage0, checklist: () => trail.note() };
     if (fishLive()) {
       const [key] = await voiceKey('fish').catch(() => [undefined]);
       return createLiveBrain({ ...shared, line: createFishLine, key, voice: () => fishPick()?.id ?? lookVoice() });
     }
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ ...shared, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()) });
+    return createLiveBrain({ ...shared, key, model: config.liveModel || DEFAULT_LIVE_MODEL, fallbackModel: otherLiveModel(config.liveModel || DEFAULT_LIVE_MODEL), voice: liveVoiceOf(config, geminiVoice()) });
   },
   ui, send, ask, asking: () => yesNos, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
-  newTurn: startRequest,
-  log: logLine,
+  newTurn: startRequest, trail,
+  log: (name, data) => { if (name === 'live_end') chrome?.end(); logLine(name, data); },
   inkStarted: (id, seg) => ink.started(id, seg),
   // Learn from a Live call at hang-up (logged as memory, why live_<how>).
   onEnd: (messages, why, at) => memoryPass({ id: 'live', messages }, `live_${why}`, at),
@@ -1842,7 +1824,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     // Stop from the menu ends the stream quietly; an interruption by a new request (quiet) doesn't count.
     if (controller.signal.aborted && !quiet) lastFailed = true;
     if (controller.signal.aborted) voice?.abort(); else { spoken?.flush(); voice?.end(); }
-    trail.end();
+    trail.end(); toolNames.clear();
     ink.endRequest();
     // Asked by voice and answered with a question: the overlay opens the mic once the reply has been typed and said.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
@@ -2043,6 +2025,9 @@ async function signOut(provider) {
 function openUrl(url) {
   if (process.platform === 'win32') return void winOpen(url);
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  // A link clicked during a call opens in the browser they picked in it, like the ones Jarvis opens.
+  const browser = process.platform === 'darwin' && /^https?:/i.test(url) ? callBrowser() : null;
+  if (browser) return void execFile(cmd, ['-a', browser, url], (err) => { if (err) execFile(cmd, args, () => {}); });
   execFile(cmd, args, () => {});
 }
 
@@ -2611,7 +2596,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), live: { provider: MAC ? liveProviderOf(config) : DEFAULT_LIVE_PROVIDER, fish: MAC && VOICE_OK, idle: liveIdle(config.liveIdleSecs), idles: LIVE_IDLE_SECS, voice: liveVoiceOf(config, geminiVoice()) }, replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), live: { provider: MAC ? liveProviderOf(config) : DEFAULT_LIVE_PROVIDER, fish: MAC && VOICE_OK, idle: liveIdle(config.liveIdleSecs), idles: LIVE_IDLE_SECS, voice: liveVoiceOf(config, geminiVoice()), model: config.liveModel || DEFAULT_LIVE_MODEL, models: LIVE_MODELS }, replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishVoice: fishPick(), fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2902,6 +2887,7 @@ async function onMenu(id, via) {
     if (liveProviderOf(config) !== id.slice(13)) liveCall.hangUp('switch');
     config.liveProvider = id.slice(13); saveConfig(); menu();
   }
+  else if (id.startsWith('livemodel:') && LIVE_MODELS.some((m) => m.id === id.slice(10))) { config.liveModel = id.slice(10); saveConfig(); menu(); } // from the next call
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {

@@ -1,6 +1,6 @@
 // Side calls: which model folds and learns, the retry, the transcript they read, and what's kept of their reply.
 import assert from 'node:assert/strict';
-import { foldInput, foldPrompt, memoryFacts, memoryInput, memoryPrompt, oneShot, parseBrain, sideThinking, summaryModelFor, transcript } from '../brain.mjs';
+import { factLines, foldInput, foldPrompt, isErrand, memoryFacts, memoryInput, memoryPrompt, oneShot, parseBrain, sideThinking, summaryModelFor, transcript } from '../brain.mjs';
 
 // The summary model is gg-core's cheaper pick, unless the current model is cheaper still.
 assert.equal(summaryModelFor('anthropic', 'claude-opus-5-5'), 'claude-sonnet-5-5', 'Opus folds on Sonnet');
@@ -40,6 +40,19 @@ assert.equal(sideThinking('huggingface', 'deepseek-ai/DeepSeek-V4.1-Flash', 'low
   assert.throws(() => parseBrain('no json here'), /no JSON/);
   assert.throws(() => parseBrain('{"facts": []}', { wantSummary: true }), /no summary/, 'a fold needs its summary');
   assert.ok(!/sk-ant/.test(parseBrain('{"summary": "They pasted sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 by mistake and were told to rotate it."}', { wantSummary: true }).summary), 'the summary is redacted too');
+}
+
+// Regression: a search asked for in one call was saved as "task, still in progress", and the next call opened the shop
+// and searched again by itself. What they asked for isn't kept, and one already saved is marked as over.
+{
+  const errands = ['مهمة: إيجاد ثلاثة شواحن على موقع متجر — المهمة ما زالت قيد التنفيذ.', 'Task: find three chargers', 'Ken asked for a charger search, still in progress', 'طلب بحث عن شاحن ولم يكتمل'];
+  const kept = ['Ken is building a photo app project, still in progress', 'مشروع كتاب الطبخ قيد التنفيذ', 'Ken is a task-oriented person', 'كن يفضل البحث بالعربية', 'Ken does not want web searches he did not ask for', 'Task-Board is the app Ken plans with'];
+  for (const t of errands) assert.ok(isErrand(t), t);
+  for (const t of kept) assert.ok(!isErrand(t), t);
+  assert.deepEqual(parseBrain(JSON.stringify({ facts: [...errands, ...kept].map((text) => ({ text })) })).facts.map((f) => f.text), kept);
+  const [a, b] = factLines([{ id: 'f1', text: errands[0] }, { id: 'f2', text: kept[0] }]).split('\n');
+  assert.match(a, /not a request/); assert.equal(b, `- f2: ${kept[0]}`);
+  assert.match(memoryPrompt('Ken'), /Never note what they asked the companion to do/);
 }
 
 // What the side calls read: words and tool names, results cut short, notes stripped.

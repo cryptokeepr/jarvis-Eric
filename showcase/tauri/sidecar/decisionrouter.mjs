@@ -82,7 +82,7 @@ const SCREENS = new Set(['act_in_app', 'read_window', 'take_screenshot']);
 const url = (args) => /^https?:\/\//i.test(String(args?.target ?? ''));
 function routeOfTool({ name, args, result }) {
   if (name === 'web_search' || name === 'web_fetch') return 'Web_Search';
-  if (name === 'browser_tab') return 'Browser_Task';
+  if (name === 'browser_tab' || name === 'site_items') return 'Browser_Task';
   if (name === 'open' && (url(args) || opened(args) === 'youtube')) return 'Browser_Task';
   if (LOCAL.has(name)) return 'CLI_Action';
   if (SCREENS.has(name)) return BROWSERS.test(`${args?.target ?? ''} ${String(result ?? '').slice(0, 60)}`) ? 'Browser_Task' : 'Desktop_GUI';

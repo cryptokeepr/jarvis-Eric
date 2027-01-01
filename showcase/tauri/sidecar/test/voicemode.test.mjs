@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
+import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, LIVE_MODELS, otherLiveModel, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
 import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -12,7 +12,8 @@ assert.equal(DEFAULT_VOICE_MODE, 'classic');
 assert.equal(voiceModeOf({}), 'classic');
 assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'classic');
 assert.equal(voiceModeOf({ voiceMode: 'live' }), 'live');
-assert.equal(DEFAULT_LIVE_MODEL, 'gemini-3.8-live');
+assert.equal(DEFAULT_LIVE_MODEL, 'gemini-live-1');
+for (const { id } of LIVE_MODELS) assert.notEqual(otherLiveModel(id), id, 'the one that takes over is another one');
 
 // Picking a mode sets it; a bad pick changes nothing and says so.
 const c = {};

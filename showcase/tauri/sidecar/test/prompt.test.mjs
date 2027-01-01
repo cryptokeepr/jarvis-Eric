@@ -129,11 +129,14 @@ assert.match(side, /\nSpeed: [^\n]*fewest, quickest steps[^\n]*same turn \(they 
 assert.ok(side.indexOf('\nSpeed: ') < side.indexOf('\nSeveral things in one request'), 'speed comes before the rules that lean on it');
 assert.ok(!/Be fast:|screenshot just that app/.test(side), 'no second copy of the speed rules');
 console.log('prompt (speed) tests: passed');
-// Live hands long app tasks to Classic's model (an operator agent) and checks each of its own steps with a look.
+// Live works other apps itself, checks each step with a look and asks before choices that are theirs; an operator only when asked for.
 const liveLine = side.slice(side.indexOf('const LIVE_VOICE_LINE'), side.indexOf('\n', side.indexOf('const LIVE_VOICE_LINE')));
 assert.match(liveLine, /take_screenshot after each step/, 'Live checks each step on screen');
-assert.match(liveLine, /send_agent with type operator/, 'Live hands a long app task to an operator');
-assert.match(liveLine, /one click, one scroll or opening a link[^\n]*yourself/, 'one-shot actions stay in Live');
+assert.match(liveLine, /send_agent with type operator/, 'Live can hand an app task to an operator');
+assert.match(liveLine, /work them yourself, here in the call, however many steps it takes/, 'long tasks stay in Live too');
+assert.match(liveLine, /Stop and ask[^\n]*before a choice that is theirs/, 'Live asks before their choices');
+assert.match(liveLine, /Never pay, set a budget, publish, launch, send or delete without their yes/, 'nothing final without a yes');
+assert.match(liveLine, /Only when \$\{userName\} asks for an agent, or for it to be done in the background: call send_agent with type operator/, 'an operator only when asked for');
 assert.match(liveLine, /send_agent with type operator[^\n]*only once it has started[^\n]*say[^\n]*didn't start and why/, 'Live says it handed off only after the launch worked');
 assert.ok(!/hand that to my operator", I'll tell you when it's done"\), then call send_agent/.test(liveLine), 'no promise said before the launch');
 const agentsSrc = readFileSync(fileURLToPath(new URL('../agents.mjs', import.meta.url)), 'utf8');
@@ -158,7 +161,7 @@ assert.match(side, /Filling something in from what you know about \$\{userName\}
 // stuck it tried select all, delete and retype the whole doc. Down a line for those, pixels when the words aren't
 // found, and never wipe the doc.
 assert.match(side, /Filling something in[^\n]*the line below its question[^\n]*click_text on the question, key down, key end, then type the value[^\n]*take_screenshot once and click_at[^\n]*Never select all or delete/, 'answers on the line below, pixels as a fallback');
-assert.match(side, /Filling in a few fields from what you know about them is the exception: do it yourself/, 'Live fills in itself');
+assert.match(side, /Fill in fields from what you know about them yourself/, 'Live fills in itself');
 // v0.2.9 (Live and Classic, 2026-11-27): it clicked a bare "-" (every dash on the page matches), pressed control+a on
 // a Mac, and wrote the name as found in one note while the business card names him differently. Click the question,
 // never the dash; cmd on a Mac; the exact value as found, the business card's name when notes differ.

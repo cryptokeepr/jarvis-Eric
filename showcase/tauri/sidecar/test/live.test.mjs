@@ -194,6 +194,23 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.equal(out.find((e) => e.type === 'error').reason, 'quota');
 }
 
+{ // The limit is the model's own: another one carries on with the call, told what was said; when that is used up too, it's over.
+  const full = 'You exceeded your current quota, please check your plan and billing details.';
+  const { t, out, live } = setup({ live: { model: 'a', fallbackModel: 'b', soFar: (said) => said.map((x) => x.text).join('|') } });
+  await live.start();
+  t.calls[0].server({ sessionResumptionUpdate: { resumable: true, newHandle: 'h1' } });
+  t.calls[0].server({ serverContent: { inputTranscription: { text: 'open the shop' } } });
+  t.calls[0].drop(1011, full);
+  await tick();
+  assert.deepEqual(t.calls.map((c) => c.params.model), ['a', 'b']);
+  assert.deepEqual(t.calls[1].params.config.sessionResumption, {}, "the first model's handle isn't the second's");
+  assert.ok(JSON.stringify(t.calls[1].sent).includes('open the shop'));
+  assert.ok(out.some((e) => e.type === 'model' && e.model === 'b') && !out.some((e) => e.type === 'error'));
+  t.calls[1].drop(1011, full);
+  await tick();
+  assert.equal(t.calls.length, 2); assert.equal(out.find((e) => e.type === 'error').reason, 'quota');
+}
+
 { // Can't connect at all (no network): reason "network".
   const { out, live } = setup({ fail: new Error('getaddrinfo ENOTFOUND generativelanguage.googleapis.com') });
   await live.start();

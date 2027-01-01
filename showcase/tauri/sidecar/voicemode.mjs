@@ -3,7 +3,15 @@
 // Stored in config; read at startup, flipped from Settings.
 export const VOICE_MODES = ['classic', 'live'];
 export const DEFAULT_VOICE_MODE = 'classic';
-export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
+export const DEFAULT_LIVE_MODEL = 'gemini-live-1';
+// The default before it: a saved setting that only holds the old default moves on with it.
+export const OLD_LIVE_MODEL = 'gemini-3.8-live';
+// Takes over when the first one's limit is used up: on the free plan gemini-live-1 has 5 requests a minute and 20 a day,
+// gemini-4-live no such count (ai.google.dev/gemini-api/docs/rate-limits, 2027-01-01).
+export const FALLBACK_LIVE_MODEL = 'gemini-4-live';
+// The ones the user picks between for Gemini's calls; whichever isn't picked takes over when the picked one is used up.
+export const LIVE_MODELS = [{ id: 'gemini-live-1', name: 'Live 1' }, { id: 'gemini-4-live', name: 'Live 4' }];
+export const otherLiveModel = (id) => (id === FALLBACK_LIVE_MODEL ? DEFAULT_LIVE_MODEL : FALLBACK_LIVE_MODEL);
 export const LIVE_PROVIDERS = ['gemini', 'fish'];
 export const DEFAULT_LIVE_PROVIDER = 'gemini';
 

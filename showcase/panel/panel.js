@@ -205,6 +205,10 @@
     'gemini-3.8-flash-lite-tts': 'The quick, cheaper one: good for everyday replies.',
     'gemini-3.8-flash-tts': "Google's best voice quality, with more feeling in it.",
   };
+  const LIVE_WHY = {
+    'gemini-live-1': 'The newest one. On the free plan: 20 requests a day, 5 a minute.',
+    'gemini-4-live': 'Almost as new, with no daily count on the free plan.',
+  };
   const geminiPrice = (c) => `About $${(c.per10s * 120).toFixed(2)} per 100 replies, billed to your Google AI Studio account (it has a free tier).`;
   const where = () => (state?.os === 'mac' ? 'your Keychain' : state?.os === 'win' ? 'Windows, encrypted for your account' : state?.os === 'linux' ? 'your keyring' : 'this computer');
 
@@ -875,8 +879,12 @@
           picks('Voice model', [['realtime', 'Realtime 1 Mini']], 'realtime', () => {}, 'livemodel',
             { realtime: 'Hears, thinks and speaks. About $1.20 an hour while a call is open, silence included.' })) : null,
         !fish && keyed && state.geminiVoices?.length ? geminiVoiceRows(live.voice) : null,
-        // Two models for the replies Gemini speaks outside a call; the call itself has one.
-        !fish && keyed && state.geminiModels?.length ? geminiModelRows(`${tts === 'gemini' ? 'For replies outside a call.' : 'For Classic, when Gemini is the voice there.'} Calls use Gemini 3.8 Live.`) : null,
+        !fish && keyed && live.models?.length ? el('div', { className: 'reveal', 'data-anim': 'live-model' },
+          el('p', { className: 'sub', textContent: 'Call model' }),
+          picks('Call model', live.models.map((m) => [m.id, m.name]), live.model, (x) => act(`livemodel:${x}`), 'livemodel', LIVE_WHY),
+          el('p', { className: 'why wrap', textContent: 'Used from the next call. When its limit is reached, the other one takes over.' })) : null,
+        // Two models for the replies Gemini speaks outside a call.
+        !fish && keyed && state.geminiModels?.length ? geminiModelRows(`${tts === 'gemini' ? 'For replies outside a call.' : 'For Classic, when Gemini is the voice there.'} Calls don't use it.`) : null,
         // Both charge for an open call.
         el('p', { className: 'sub', textContent: 'Hang up after a silence of' }),
         picks('Hang up after a silence of', live.idles.map((s) => [String(s), s < 60 ? `${s} s` : `${s / 60} min`]), String(live.idle), (x) => act(`liveidle:${x}`), 'liveidle'),
@@ -1550,7 +1558,7 @@
       engine: { ok: false, reason: 'engine', message: "VoiceStudio's voice engine isn't ready (CosyVoice): not installed. Pick or install an engine in VoiceStudio, then press Check again." },
     };
     // ?live: Live is the voice mode, with Gemini (?live=fish: with Fish Audio; ?live=nokey: and without its key).
-    if (q.has('live')) Object.assign(s, { voiceMode: 'live', live: { provider: ['fish', 'nokey'].includes(q.get('live')) ? 'fish' : 'gemini', fish: true, idle: 60, idles: [30, 60, 120, 300], voice: s.geminiVoice }, ...(q.get('live') === 'gemini' ? { tts: 'gemini', geminiKey: true } : {}), fishKey: q.get('live') !== 'nokey' });
+    if (q.has('live')) Object.assign(s, { voiceMode: 'live', live: { provider: ['fish', 'nokey'].includes(q.get('live')) ? 'fish' : 'gemini', fish: true, idle: 60, idles: [30, 60, 120, 300], voice: s.geminiVoice, model: 'gemini-live-1', models: [{ id: 'gemini-live-1', name: 'Live 1' }, { id: 'gemini-4-live', name: 'Live 4' }] }, ...(q.get('live') === 'gemini' ? { tts: 'gemini', geminiKey: true } : {}), fishKey: q.get('live') !== 'nokey' });
     if (q.has('studio')) Object.assign(s, { tts: 'voicestudio', studio: STUDIO[q.get('studio')] ?? STUDIO.on });
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
@@ -1567,6 +1575,7 @@
       const id = args.msg?.id ?? '';
       if (id === 'decision_on') { s.decision.on = !s.decision.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('decision:')) { s.decision.provider = id.slice(9); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('livemodel:') && s.live) { s.live.model = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('liveprovider:') && s.live) { s.live.provider = id.slice(13); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('voicemode_') && s.live) { s.voiceMode = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

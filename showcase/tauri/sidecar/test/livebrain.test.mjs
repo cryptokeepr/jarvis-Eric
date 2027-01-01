@@ -168,7 +168,7 @@ for (const { skipAllow, answer, runs, asks } of [
   brain.stop();
 }
 
-{ // A screenshot comes back to Gemini as a picture in the call, with its text as the tool's answer.
+{ // A screenshot comes back to Gemini inside the tool's answer, with its text.
   const shot = { name: 'take_screenshot', description: 'Look at the screen.', parameters: z.object({}),
     execute: async () => ({ content: [{ type: 'text', text: 'Screenshot of the main display.' }, { type: 'image', mediaType: 'image/jpeg', data: 'SlBH' }] }) };
   const { t, brain } = setup({ tools: [shot] });
@@ -176,8 +176,8 @@ for (const { skipAllow, answer, runs, asks } of [
   const s = t.calls[0];
   callTool(s, 's1', 'take_screenshot', {});
   await until(() => responses(s).length);
-  assert.deepEqual(s.sent.filter((m) => m.realtime?.video), [{ realtime: { video: { data: 'SlBH', mimeType: 'image/jpeg' } } }]);
-  assert.deepEqual(responses(s), [{ id: 's1', name: 'take_screenshot', response: { output: 'Screenshot of the main display.' } }]);
+  assert.deepEqual(s.sent.filter((m) => m.realtime?.video), [], 'never as a frame beside the answer: it came too late to be seen');
+  assert.deepEqual(responses(s), [{ id: 's1', name: 'take_screenshot', response: { output: 'Screenshot of the main display.' }, parts: [{ inlineData: { data: 'SlBH', mimeType: 'image/jpeg' } }] }]);
   brain.stop();
 }
 

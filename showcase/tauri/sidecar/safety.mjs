@@ -78,14 +78,20 @@ const bothOf = (abs) => { const r = realOf(abs); return samePath(r, abs) ? [abs]
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
 export const RISKY_CLICK = /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃/iu;
-export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? ''));
+// The same in Arabic, which the helper's list doesn't have: a page in Arabic got no question before "نشر" or "حذف".
+const RISKY_ARABIC = /(?:^|[^\p{L}])(?:[وف]?(?:ال|لل|ب|ل)?)(حذف|احذف|ازاله|مسح|نشر|انشر|دفع|ادفع|سداد|شراء|اشتر|اشتري|ارسال|ارسل|تحويل الاموال|اتمام الطلب|تاكيد الطلب|الغاء الاشتراك|الغاء الطلب|تسجيل الخروج|اغلاق الحساب)(?!\p{L})/u;
+const arabic = (label) => String(label ?? '').normalize('NFKC').replace(/[\p{Mn}\p{Cf}\u0640]/gu, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/\s+/g, ' ');
+export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? '')) || RISKY_ARABIC.test(arabic(label));
+/** A field that says how much is spent (a campaign's budget or bid): what goes in it is always the user's to confirm. */
+const SPENDING = /(?:^|[^\p{L}])(?:budget|bid|daily spend|spending limit|presupuesto|budget quotidien|(?:ال)?ميزاني(?:ه|ات)|(?:ال)?مزايده|عرض السعر|حد (?:ال)?(?:انفاق|صرف))(?!\p{L})/iu;
+export const isSpendingField = (label) => SPENDING.test(arabic(label));
 // Agreeing to something for them: a cookie banner's or terms' accept button, in the words such buttons use. Always asked,
 // even with "Skip Allow" on: a Live call accepted a shop's cookies nobody had mentioned. Turning them down isn't asked.
 const CONSENT_CLICK = /^(?:yes,? )?(?:i |we )?(?:accept|agree|consent)(?: (?:to )?(?:(?:the |our )?(?:all|terms.*|cookies?.*|conditions.*|privacy policy)(?: (?:&|and) .*| cookies?.*)?|(?:&|and) (?:continue|close|proceed)|recommended cookies))?$|^allow (?:all|(?:all |the )?cookies?)(?: cookies?)?$|^(?:tout accepter|accepter(?: tout| et fermer)?|aceptar(?: todo| todas(?: las cookies)?| cookies)?|alle(?: cookies)? akzeptieren|akzeptieren|accetta(?: tutti)?|aceitar(?: tudo| todos)?)$|^(?:أ?وافق|موافق|أوافق|قبول|اقبل|أقبل|السماح)(?: (?:على )?(?:الكل|الجميع|جميع .*|كل .*|ملفات .*|الشروط.*))?$|^الموافقة(?: على .*)?$/iu;
 export const isConsentClick = (label) => CONSENT_CLICK.test(String(label ?? '').replace(/[\s.!»›>✓✔]+/g, ' ').trim());
 // Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.
 export function riskyKind(label) {
-  const m = RISKY_CLICK.exec(String(label ?? ''));
+  const m = RISKY_CLICK.exec(String(label ?? '')) ?? RISKY_ARABIC.exec(arabic(label));
   return m ? (m[1] ?? m[0]).toLowerCase().replace(/\s+/g, ' ') : null;
 }
 

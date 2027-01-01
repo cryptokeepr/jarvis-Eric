@@ -104,7 +104,7 @@ facts: ${FACT_RULES(name)}`;
 export const memoryPrompt = (name) => `You read a conversation between ${name} and their desktop companion and pick out what to remember about ${name}. You never talk to ${name}; you only write JSON.
 Reply with one JSON object and nothing else: {"facts": [{"text": "...", "replaces": "f123"}]}.
 ${FACT_RULES(name)}
-Also keep a compact work note when it will help resume a named project, an unfinished task, or a completed task the user is likely to refer to later. Use the same facts array. State the project or task, the confirmed outcome or current status, and any agreed next step. Save meaningful decisions and relevant artifact names. A request or an assistant's promise alone is not proof of completion. Neither is a tool that was used but has an error, was cancelled or declined, or shows no result: never note that as done, and don't let it change a current fact. Skip incidental searches, sensitive data, and private tool output. When continuing an existing work note, update it using its id.`;
+Also keep a compact work note about a named project of their own, or a completed piece of work the user is likely to refer to later. Use the same facts array. State the project or work, and the confirmed outcome or current status. Never note what they asked the companion to do in this conversation (search, find, compare, open, draw), done or not: it ends with the conversation, and a note of it as a task or as unfinished would make the companion do it again unasked. Save meaningful decisions and relevant artifact names. A request or an assistant's promise alone is not proof of completion. Neither is a tool that was used but has an error, was cancelled or declined, or shows no result: never note that as done, and don't let it change a current fact. Skip incidental searches, sensitive data, and private tool output. When continuing an existing work note, update it using its id.`;
 
 export function foldInput({ facts, summary, turns, name }) {
   return `Current facts (id: text):\n${knownFacts(facts)}\n\n${summary ? `Earlier summary:\n${summary}\n\n` : ''}Turns to fold, oldest first:\n${turns}\n\n${name ? `Write the JSON for ${name} now.` : 'Write the JSON now.'}`;
@@ -129,6 +129,14 @@ const NEEDS_SAYING = [
 /** Their own words in these messages, for parseBrain's `said`. */
 export const saidIn = (messages, clean = (t) => t) => messages.filter((m) => m.role === 'user').map((m) => clean(textOf(m.content))).join('\n');
 const unsaid = (fact, said) => { const k = NEEDS_SAYING.find((n) => n.fact(fact)); return !!k && !k.said.test(said); };
+
+/** The saved facts as the prompt lists them: background, with old errands marked as over. */
+export const factLines = (facts) => facts.map((f) => `- ${f.id}: ${f.text}${isErrand(f.text) ? ' (an old note, not a request: leave it unless they bring it up)' : ''}`).join('\n');
+
+/** Whether a saved fact is really an errand they gave the companion ("Task: find three chargers, still in progress"). Kept
+ *  as memory it was carried out again, unasked, in the next call. Their own projects aren't errands. */
+export const isErrand = (t) => /^\s*(?:tasks?|to-?do|pending|request|مهم[ةه]|طلب)(?:\s*[:：،]|\s+[-–—]\s)/iu.test(t)
+  || (/\b(?:in progress|unfinished|not (?:yet )?(?:finished|completed?|done)|still pending)\b|قيد التنفيذ|لم (?:تكتمل|يكتمل|تنته|ينته)|غير مكتمل/iu.test(t) && /\b(?:tasks?|requests?|asked|search(?:es|ing)?|assistant|companion|jarvis)\b|مهم[ةه]|طلب|بحث|المساعد|جارفيس/iu.test(t) && !/\bprojects?\b|مشروع/iu.test(t));
 
 let secrets;
 const redact = (t) => redactText(String(t), { secrets: (secrets ??= environmentSecrets(process.env)) });
@@ -166,7 +174,7 @@ export function parseBrain(text, { knownIds = [], wantSummary = false, said = nu
   const known = new Set(knownIds);
   const facts = (Array.isArray(j.facts) ? j.facts : []).flatMap((f) => {
     const t = cleanFact(typeof f === 'string' ? f : f?.text);
-    if (!t || (said !== null && unsaid(t, said))) return [];
+    if (!t || isErrand(t) || (said !== null && unsaid(t, said))) return [];
     const replaces = typeof f?.replaces === 'string' && known.has(f.replaces) ? f.replaces : undefined;
     return [replaces ? { text: t, replaces } : { text: t }];
   }).slice(0, 20);

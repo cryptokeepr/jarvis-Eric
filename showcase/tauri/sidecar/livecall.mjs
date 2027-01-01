@@ -31,6 +31,9 @@ export const CUT_IN = { rms: 0.04, holdMs: 150 };
 // After a hang-up the wake word waits until her voice sent so far has had time to play, plus this long, so her goodbye
 // ("Very good, Jarvis signing off") can't open a new call.
 export const WAKE_SETTLE_MS = 1000;
+// The step trail goes this long after she stops, if she doesn't go on: between two steps of one request the server says
+// she's done, and she carries on by herself a second or two later when a tool's answer reached her mid-sentence.
+export const TRAIL_REST_MS = 3000;
 // A hung-up call gets a memory pass only when he said at least this many characters in it.
 export const MIN_LEARN_CHARS = 20;
 
@@ -61,8 +64,10 @@ const frameLevel = (data) => {
  * asking(): how many yes/no questions are open: the tools behind them are waiting for him, so a silence still ends the call.
  * mode(): who the next call is with, read as it opens: { errorText(reason), log (added to live_start and live_end), cutIn (null: only the
  * server says he cut in), idleSecs (a value or a function: how long a silence hangs it up; none: never) }. onIdle: it did.
+ * trail: the step trail (trail.mjs). Here it ticks as tools finish, and goes when the request or the call is over.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onQuit = () => {}, asking = () => 0, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, mode = () => null, onIdle = () => {}, longest = LONGEST_BUSY_MS }) {
+const NO_TRAIL = { on: false, error() {}, settle() {}, cut() {}, end() {}, gone() {} };
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onQuit = () => {}, asking = () => 0, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, mode = () => null, onIdle = () => {}, longest = LONGEST_BUSY_MS, trail = NO_TRAIL, restMs = TRAIL_REST_MS }) {
   let kind = LIVE_CALL;
   // The silence so far: activeAt is when something last happened, talking: the server says they are, now.
   let idleTimer = null, activeAt = 0, talking = false, loudAt = 0, graceTill = 0;
@@ -112,6 +117,29 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   const flushDraws = () => { for (const id of [...held.keys()]) release(id, false); };
   const holdTimer = (id) => { const h = held.get(id); clearTimeout(h.timer); h.timer = setTimeout(() => release(id, false), holdMs); };
 
+  // listening: she's done talking, by the server; resting: and nothing runs, so the request is over unless she goes on;
+  // went: a tool of this group succeeded; failed: the tools that failed and haven't worked since (name → its error).
+  let listening = false, resting = null, went = false;
+  const failed = new Map();
+  const stirred = () => { clearTimeout(resting); resting = null; };
+  const requestOver = () => { stirred(); if (trail.on) { for (const why of failed.values()) trail.error(why); trail.end(); } failed.clear(); };
+  const others = () => [...working.values()].some((n) => n !== 'plan_steps');
+  // She marks the next part: the one before is behind her.
+  const movedOn = () => { if (others()) return; failed.clear(); trail.settle(); };
+  const rest = (ms = restMs) => { stirred(); if (trail.on && !working.size) { resting = setTimeout(requestOver, ms); resting.unref?.(); } };
+  // A tool ended. Tools run side by side, so the part being done is settled by the last of them; it failed only if
+  // none of them worked. Some did and some didn't: it stays open until what failed works, or the request is over.
+  function trailStep({ name, ok, output }) {
+    if (name === 'plan_steps') return;
+    if (!ok && output == null) { trail.cut(); if (listening) rest(); return; }
+    if (ok) { went = true; failed.delete(name); } else if (!/^Unknown tool\b/.test(output)) failed.set(name, output);
+    if (others()) return;
+    if (!went) { for (const why of failed.values()) trail.error(why); failed.clear(); }
+    if (!failed.size) trail.settle();
+    went = false;
+    if (listening) rest(5 * restMs); // she has its answer to talk about first
+  }
+
   const capture = (on) => { if (capturing !== on) { capturing = on; send({ type: 'live_capture', on }); } };
   const startTurn = () => {
     if (turn) return;
@@ -126,6 +154,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   };
   const closed = () => {
     clearTimeout(idleTimer);
+    stirred(); listening = went = false; failed.clear(); trail.gone();
     flushDraws();
     ready = false; pending = [];
     capture(false);
@@ -141,10 +170,13 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     switch (e.type) {
       case 'turn':
         stats.turns++;
+        if (resting) requestOver(); // a new request: the last one's list doesn't stay for it
         request = newTurn();
         return;
       case 'state':
         if (e.state === 'closed') return; // closed() runs once, from hangUp or the error
+        listening = e.state === 'listening';
+        if (listening) rest(); else stirred();
         if (e.state !== 'connecting') { ready = true; for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m); }
         if (e.state === 'listening') { capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
         if (e.state !== 'speaking') ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · Listening… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
@@ -183,6 +215,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         // Which language it was in, never the words.
         if (e.done) { const n = (re) => e.text.match(re)?.length ?? 0; log('live_reply', { arabic: n(/\p{Script=Arabic}/gu), latin: n(/\p{Script=Latin}/gu) }); endTurn(); }
         return;
+      case 'model': log('live_model', { model: e.model, why: e.why }); return;
       case 'relanguage':
       case 'refused':
         log(`live_${e.type}`, { code: e.code, what: e.what });
@@ -197,7 +230,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         log(e.type === 'cancelled' ? 'live_cancel' : 'live_' + e.type, { id: e.id, requestId: e.requestId, cause: e.cause });
         return;
       case 'tool':
-        working.set(e.id, e.name);
+        if (e.name === 'plan_steps' && e.args?.now?.length) movedOn();
+        working.set(e.id, e.name); stirred();
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
@@ -205,7 +239,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim(e.name) } });
         return;
       case 'toolEnd':
-        working.delete(e.id);
+        working.delete(e.id); trailStep(e);
         messages.push(!e.ok && e.output == null ? cutOff(e.name) : { role: 'tool', content: [{ content: String(e.output ?? ''), isError: !e.ok }] });
         // Cancelled or failed: what it held never draws (a cancelled drawing is taken off the overlay).
         if (held.has(e.id)) { if (e.ok) { held.get(e.id).answered = true; holdTimer(e.id); } else { clearTimeout(held.get(e.id).timer); held.delete(e.id); } }
@@ -269,6 +303,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       const me = ++call;
       opening = true;
       kind = { ...LIVE_CALL, ...mode() };
+      trail.gone(); // one a Classic request left up
       ui({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
       let b;
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
@@ -326,6 +361,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     },
     /** Busy: a call is open and something is going on in it (she's talking or thinking, or a tool runs). */
     busy: () => !!brain && !brain.quiet(),
+    /** What they said in this call so far, a piece per turn or tool call. */
+    words: () => (brain ? messages.filter((m) => m.role === 'user').map((m) => m.content) : []),
     /** The reply language changed: the open call takes it up at its next quiet moment. */
     refresh() { brain?.refresh?.(); },
     /** A background agent's news for the open call; false when there's no call to take it. */

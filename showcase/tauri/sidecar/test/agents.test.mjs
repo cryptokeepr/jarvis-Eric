@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { AGENT_TYPES, SCREEN_TOOLS, agentNews, agentSystem, canNudge, checkFinish, createAgents, folderName, holdAfterLaunch, liveAgentsText, newsDesk, newsText, toolsFor, wantsAgent } from '../agents.mjs';
+import { AGENT_TYPES, SCREEN_TOOLS, agentNews, agentSystem, canNudge, checkFinish, createAgents, folderName, holdAfterLaunch, liveAgentsText, newsDesk, newsText, toolsFor, wantsAgent, wantsOperator, OPERATOR_IN_CALL } from '../agents.mjs';
 import { checkLink, checkOpen, checkRead, checkWrite } from '../safety.mjs';
 
 const day = new Date(2026, 10, 13, 14, 5);
@@ -484,6 +484,39 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   assert.equal(items[0].asked, 'Build me a page for Woof Co. Keep "Woof & Co" in caps, blue, 3 sections', 'what it was first asked, not a later nudge');
   assert.ok(newsText(items, 'Ken').includes('Ken asked, in their words: “Build me a page for Woof Co. Keep "Woof & Co" in caps, blue, 3 sections”'));
   assert.ok(liveAgentsText(mgr.list(), { now: 2, userName: 'Ken' }).includes('asked: “Build me a page for Woof Co.'));
+}
+
+// In a Live call the screen is worked in the call: an operator starts only when they asked for one.
+{
+  for (const s of ['خل الوكيل يسويها', 'سوها بالخلفية', 'أرسل وكيل يكمل', 'لا، أرسل وكيل', 'do it in the background', 'send an agent']) assert.ok(wantsOperator([s]), s);
+  for (const s of ['أنشئ لي حملة جديدة', 'على محرك البحث فقط', 'كمل', 'غير خلفية الصورة', 'لا ترسل وكيل', 'بدون وكيل', 'أوقف الوكيل', "don't use an agent", '']) assert.ok(!wantsOperator([s]), s);
+  assert.ok(!wantsOperator(['send an agent', 'no, not in the background']), 'the latest mention counts');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-agentcall-')));
+  const children = [];
+  const fork = () => { const c = new EventEmitter(); Object.assign(c, { sent: [], connected: true, send(m) { c.sent.push(m); }, kill() {} }); children.push(c); return c; };
+  let call = [];
+  const config = {
+    model: async () => ({ provider: 'anthropic', model: 'm1', route: 'api' }), creds: async () => ({}), allowActions: () => true, callSaid: () => call,
+    image: () => null, open: async () => {}, reveal: async () => {},
+  };
+  const mgr = createAgents({ fork, ui: () => {}, config, root: path.join(home, 'Jarvis'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen, checkLink }, home, now: () => 1 });
+  const tool = (n) => mgr.tools.find((t) => t.name === n), refused = (e) => e.message === OPERATOR_IN_CALL;
+  const job = { type: 'operator', title: 'Campaign', brief: 'Create a campaign.' }, said = (s) => ({ said: () => s });
+  await assert.rejects(tool('send_agent').execute(job, said('أنشئ لي حملة جديدة')), refused);
+  await assert.rejects(tool('send_agent').execute({ ...job, type: undefined, subagent: 'operator' }, said('كمل')), refused, 'named as a subagent too');
+  assert.equal(children.length, 0, 'nothing started');
+  const end = async (c) => { c.emit('message', { t: 'end', ok: true }); c.emit('close', 0, null); await new Promise((r) => setTimeout(r, 400)); };
+  await tool('send_agent').execute(job, said('سوها بالخلفية'));
+  assert.equal(children.length, 1, 'asked for: it starts');
+  const id = mgr.list()[0].id;
+  await end(children[0]);
+  await assert.rejects(tool('send_agent').execute({ title: 'Campaign', brief: 'Go on.', type: 'operator', continue: id }, said('كمل')), refused, 'nor again by continuing');
+  await assert.rejects(tool('tell_agent').execute({ id, message: 'Go on.' }, said('كمل')), refused, 'nor through tell_agent');
+  await tool('send_agent').execute({ type: 'researcher', title: 'News', brief: 'Find the news.' }, said('وش الأخبار'));
+  assert.equal(children.length, 2, 'other agents are as before');
+  call = null;
+  await mgr.steer(id, 'Go on.');
+  assert.equal(children.length, 3, 'and from its row, or outside a call, it carries on');
 }
 
 // Subagents: a specialist's role, type and model go into the launch; a continued run stays with it.

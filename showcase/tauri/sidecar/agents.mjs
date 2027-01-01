@@ -48,6 +48,15 @@ const START_AGENT = /\b(send|create|start|spawn|launch|spin up|fire up|kick off|
 const BACKGROUND = /\b(do|run|make|build|write|research|handle|work on|keep going|go|find|tidy|sort)\b[^.?!]{0,60}\bin the background\b|\bbackground agents?\b/i;
 export const wantsAgent = (text) => { const t = String(text ?? ''); return !ASKS_ABOUT.test(t) && (START_AGENT.test(t) || BACKGROUND.test(t)); };
 
+// In a Live call the screen is worked in the call itself, where they see each step and are asked. An operator, which works
+// alone and can't ask, starts only when they said so themselves: a call once handed "create a campaign" to one, and it
+// went on choosing for them in their ad account after the call was over.
+const OPERATOR_WORDS = /\b(agents?|operator)\b|\bin the background\b|(?:^|[^\p{L}])(?:ال|لل|و|ب|بال)?(?:وكيل|وكلاء|[اإأ]يجنت)(?!\p{L})|(?:بال|في ال|ب)خلفي[ةه]/iu;
+const NOT_OPERATOR = /\b(no|not|don'?t|never|without|stop)\b[^.,?!]{0,30}\b(agents?|operator|background)\b|(?:^|[^\p{L}])(?:لا|مو|مب|بدون|بلا|من غير|ما|أوقف|اوقف|وقف)(?!\p{L})[^.،,؟!]{0,30}(?:وكيل|وكلاء|[اإأ]يجنت|خلفي[ةه])/iu;
+/** Did what they said (the latest few things, oldest first) ask for an agent on the screen? The latest mention counts. */
+export const wantsOperator = (said) => { const t = [...said ?? []].reverse().find((s) => OPERATOR_WORDS.test(String(s)) || NOT_OPERATOR.test(String(s))); return !!t && !NOT_OPERATOR.test(String(t)); };
+export const OPERATOR_IN_CALL = "Nothing was started: in a call you do this yourself, on the screen, so they can see it and steer. Carry on with the next step now (read_window or take_screenshot, then act_in_app), and ask before a choice that matters. If you're stuck, say in one sentence what's in the way and ask. An operator is only for when they say they want an agent, or the work done in the background.";
+
 /** The Agents part of the live state: running and waiting ones, and those that ended in the last day. '' when none. */
 export function liveAgentsText(list, { now = Date.now(), userName = 'The user' } = {}) {
   const shown = list.filter((a) => a.state === 'working' || a.state === 'waiting' || (a.ended && now - a.ended < 24 * 3600_000))
@@ -221,7 +230,7 @@ export function agentSystem(type, { dir, userName = 'the user', deliverTo = null
     researcher: answer
       ? 'You find things out. Search the web and read pages, then finish with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
       : 'You find things out. Search the web and read pages, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
-    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app, open and take_screenshot. Look before you act (read_window or take_screenshot), and take_screenshot after each step to check it really happened before the next one. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
+    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app, open and take_screenshot. Look before you act (read_window or take_screenshot), and take_screenshot after each step to check it really happened before the next one. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, publish or launch anything (an ad campaign, a post, a listing), set a budget, send messages or delete things unless the brief clearly asks for exactly that: stop before that step and say in report what's ready and what's left for ${userName} to decide. If you're stuck after a few different tries, stop and say what's in the way in report.`,
     organizer: `You tidy files and folders. Look first, then write every move or rename you plan to work/plan.md, then do the whole batch in one run_command (one mv -n per line), so ${userName} gives one yes for all of it. Never delete anything: put duplicates and junk in a folder named "To check" instead. ${answer ? 'Your report says what moved where; place is the folder you tidied.' : 'Write what you did to files/changes.md.'}`,
   }[type] ?? '';
   const mode = answer
@@ -518,13 +527,19 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   }
   function dismiss(id) { const a = agents.get(String(id)); if (!a) return; a.seen = true; if (!procs.has(a.id)) saveState(a); }
 
-  async function steer(id, message) {
+  // ctx: the call's own words so far (livebrain.mjs); config.callSaid: null outside a call.
+  function operatorAllowed(ctx) {
+    const said = config.callSaid?.();
+    if (said && !wantsOperator([...said.slice(-3), ctx?.said?.() ?? ''])) throw new Error(OPERATOR_IN_CALL);
+  }
+  async function steer(id, message, ctx = null) {
     const a = agents.get(String(id)), p = procs.get(String(id));
     if (!a) throw new Error(`No agent ${id}. The ids are in the Agents part of the live state.`);
     if (p && (a.state === 'working' || a.state === 'waiting')) {
       p.child.send({ t: 'steer', text: withWords(message, userName, config.userWords?.()) });
       return `Passed on to ${a.id}. It takes it into account ${steersAfterTurn(a.model?.route) ? 'after its current turn' : 'right away'}.`;
     }
+    if (ctx && a.type === 'operator') operatorAllowed(ctx); // a finished one would start again
     const b = await start({ type: a.type, title: a.title, brief: String(message), continue: a.id });
     return `${b.id} is working again in the same folder. Don't add anything: the launch is your reply.`;
   }
@@ -539,14 +554,17 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   const tools = [
     {
       name: 'send_agent',
-      description: `Start a background agent: it works on its own in its own folder (~/Jarvis/Agents) while you keep talking, and shows as a row in the top-right corner of the screen. Use it when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering it and hearing yes. Never for a quick answer or anything on the screen. type: maker (makes files: pages, documents, code, pictures), researcher (finds things out on the web and writes notes), organizer (moves and renames files, with one yes for the batch), operator (works other apps on the screen for a long multi-step task, with the same Allow prompts: only when the live state says to use one). title: 2 to 5 words for its row. brief: everything it needs, complete and specific, because it sees none of this conversation: what to make or find, for whom, the style, every name and detail ${userName} gave (quote their own words where they matter, never reword a name or a number), and what done looks like. Their exact words are attached to the brief for you, so the agent always has them. subagent: a specialist from the Subagents list in the live state (its type and model are then set for you, so type and model can be left out); give it a prompt for its own part of the job. model: only when they named a model for this agent ("use Gemini for it", "have Opus do it"): its name as they said it; otherwise leave it out. inputs: paths of files it should have, or "snap" for the picture sent with this request. deliver_to: a folder they named for the result ("on my Desktop" → ~/Desktop). continue: the id of a finished agent, to carry on in its folder. returns: files when they asked for something made (a page, a document, slides, a picture, "save it as…"); answer when they want something found out or done (a question, a check, tidying, a lookup), and then it reports back to you, with no file. Left out: files for a maker, answer otherwise. Once it starts, say nothing more: its launch on screen is your reply.`,
+      description: `Start a background agent: it works on its own in its own folder (~/Jarvis/Agents) while you keep talking, and shows as a row in the top-right corner of the screen. Use it when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering it and hearing yes. Never for a quick answer or anything on the screen. type: maker (makes files: pages, documents, code, pictures), researcher (finds things out on the web and writes notes), organizer (moves and renames files, with one yes for the batch), operator (works other apps on the screen for a long multi-step task, with the same Allow prompts: only when the live state says to use one; in a Live call only when they ask for an agent or background work). title: 2 to 5 words for its row. brief: everything it needs, complete and specific, because it sees none of this conversation: what to make or find, for whom, the style, every name and detail ${userName} gave (quote their own words where they matter, never reword a name or a number), and what done looks like. Their exact words are attached to the brief for you, so the agent always has them. subagent: a specialist from the Subagents list in the live state (its type and model are then set for you, so type and model can be left out); give it a prompt for its own part of the job. model: only when they named a model for this agent ("use Gemini for it", "have Opus do it"): its name as they said it; otherwise leave it out. inputs: paths of files it should have, or "snap" for the picture sent with this request. deliver_to: a folder they named for the result ("on my Desktop" → ~/Desktop). continue: the id of a finished agent, to carry on in its folder. returns: files when they asked for something made (a page, a document, slides, a picture, "save it as…"); answer when they want something found out or done (a question, a check, tidying, a lookup), and then it reports back to you, with no file. Left out: files for a maker, answer otherwise. Once it starts, say nothing more: its launch on screen is your reply.`,
       parameters: z.object({
         type: z.enum(AGENT_TYPES).optional(), subagent: z.string().max(40).optional(), title: z.string().min(1).max(60), brief: z.string().min(1).max(8000),
         inputs: z.array(z.string().max(500)).max(10).optional(), deliver_to: z.string().max(500).optional(), continue: z.string().max(12).optional(),
         returns: z.enum(RETURNS).optional(),
         model: z.string().max(80).optional(),
       }),
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        await loaded;
+        const kind = [args.type, args.subagent, agents.get(String(args.continue))?.type, args.subagent && config.subagent?.(String(args.subagent))?.type];
+        if (kind.some((k) => String(k).toLowerCase() === 'operator')) operatorAllowed(ctx);
         let a;
         try { a = await start(args); }
         catch (e) { throw new Error(`${e.message} The launch failed, so there is no agent: say plainly that the handoff didn't start and why, never that it's handed off or on its way, right away in one short sentence, and what you will do instead (do it yourself if you can), and never go quiet.`); }
@@ -557,7 +575,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     {
       name: 'tell_agent', description: 'Give an agent more instructions ("make the logo bigger"). A working one takes them on board; a finished one carries on in the same folder.',
       parameters: z.object({ id: z.string().max(12), message: z.string().min(1).max(2000) }),
-      execute: async ({ id, message }) => steer(id, message),
+      execute: async ({ id, message }, ctx) => steer(id, message, ctx ?? {}),
     },
     {
       name: 'stop_agent', description: 'Stop a working agent. What it made so far stays in its folder.',

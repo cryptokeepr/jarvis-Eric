@@ -30,6 +30,7 @@ export const voiceLanguage = (code) => (!code || code === 'auto' ? '' : code ===
 
 /** What a call that changed language is told it was about. Told, not replayed: a resumed call, or its own earlier
  *  replies, kept it in the old language (2026-12-28). */
+export const callPassedOn = (said) => `(Not something they said. The call so far, for you to carry on from without mentioning this note:\n${said.map((t) => `${t.who === 'user' ? 'Them' : 'You'}: ${t.text}`).join('\n')})`;
 export const callSoFar = (code, said) => `(Not something they said. The call so far, for you to carry on from:\n${said.map((t) => `${t.who === 'user' ? 'Them' : 'You'}: ${t.text}`).join('\n')}\nThey have just set the reply language to ${languageName(code) || 'whatever they speak'}. Every reply from here on is in it, whatever language is above. Don't answer this note.)`;
 
 const isArabic = (code) => /^ar\b/.test(code ?? '');

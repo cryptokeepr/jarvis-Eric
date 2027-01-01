@@ -46,6 +46,9 @@ function copy(name, from) {
 }
 for (const name of process.argv.slice(2)) copy(name, process.cwd());
 EOF
+# Chrome's own tool (chromepage.mjs) runs as a program of its own, so it goes in whole. Without it Jarvis works Chrome
+# through the hands helper, as before.
+if [ -d node_modules/chrome-devtools-mcp ]; then cp -R node_modules/chrome-devtools-mcp dist/node_modules/; else echo "bundle: chrome-devtools-mcp isn't installed; Chrome is worked through the helper" >&2; fi
 # The recorded beats (beats/make.mjs): the audio and its index, not the script.
 mkdir -p dist/beats && cp beats/index.json beats/*.pcm dist/beats/
 echo '{"type":"module"}' > dist/package.json

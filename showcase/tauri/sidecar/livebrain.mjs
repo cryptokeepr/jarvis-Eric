@@ -6,16 +6,16 @@
 //   {type:'tool', id, name, args}      a tool started (args as Gemini sent them)
 //   {type:'toolEnd', id, name, ok, output}  it finished (ok false: it failed, was refused or was cancelled); output: its
 //                                      answer's text or error (none when cancelled)
-// A cancelled call (they cut in) is aborted and gets no answer. A picture in a tool's result (a screenshot) goes into
-// the call as an image, its text as the answer. news() holds a background agent's report until the call is quiet.
+// A cancelled call (they cut in) is aborted and gets no answer. A picture in a tool's result (a screenshot) goes with
+// its text in the answer (a line that can't take one gets it through pushImage). news() holds a background agent's report until the call is quiet.
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { adds, correction, directOpen, executeStep, namedApps, onlyOpens, opened, replacementOpen, requestScope, serialized, wantsApp } from './requests.mjs';
-import { callSoFar, fixedLanguageRule, spokenLanguages, voiceLanguage } from './language.mjs';
+import { callPassedOn, callSoFar, fixedLanguageRule, spokenLanguages, voiceLanguage } from './language.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
-export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. A standalone request to open another app during a task replaces that task. Stop after opening it unless they request more. When they correct themselves (لا، بدل كذا or no, instead), call only the replacement once. Never resume cancelled steps. Mention any already completed action when relevant. For an app name use open with the name in target. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. To connect a service, or when they ask for the place to paste its key, call add_connection at once: talking about it opens nothing. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one).`;
+export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. A standalone request to open another app during a task replaces that task. Stop after opening it unless they request more. When they correct themselves (لا، بدل كذا or no, instead), call only the replacement once. Never resume cancelled steps. Act only on what they ask for in this call: small talk, a question or a pause is not a request, and nothing you remember from before is one either. When you're not sure they asked for something to be done, ask before you open, search or type anything. Mention any already completed action when relevant. For an app name use open with the name in target. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. To connect a service, or when they ask for the place to paste its key, call add_connection at once: talking about it opens nothing. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one).`;
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
@@ -28,6 +28,8 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   return [{ functionDeclarations }];
 }
 
+// What brings figures in: draw doesn't chart any while one is still running (Gemini made prices up, then drew again).
+const LOOKUPS = new Set(['web_search', 'web_fetch', 'use_connection', 'site_items']);
 const stripNulls = (v) => (Array.isArray(v) ? v.map(stripNulls)
   : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, stripNulls(x)])) : v);
 const parse = (tool, args) => {
@@ -46,9 +48,10 @@ export const langLine = (code) => `\n${fixedLanguageRule(code) || "Reply in the 
  * voice, connect). speechLang (heard) and replyLang (spoken back; the same unless given): 'auto' or a locale like 'ar-SA'
  * (values or functions, read on every connect); replyLang is named in the prompt and sent as the voice's language. router (decisionrouter.mjs) only
  * watches: it hears each request's words and tools, and nothing here reads anything back from it.
+ * checklist(): a line about the step trail for the model (trail.mjs), sent with its tools' answers, or null.
  * line: what carries the call, made with createLive's options and answering to its methods (fishlive.mjs is the other one).
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = speechLang, router = null, line = createLive, ...liveOpts }) {
+export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = speechLang, router = null, checklist = () => null, line = createLive, ...liveOpts }) {
   const running = new Map();
   const seen = new Set();
   let serial = 0, scope = requestScope(serial);
@@ -134,6 +137,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(replyLang))}`,
     tools: () => liveDeclarations(val(tools), slow),
     voiceLanguage: () => voiceLanguage(val(replyLang)),
+    soFar: (said) => callPassedOn(said),
     languages: () => spokenLanguages(val(speechLang), val(replyLang)),
     emit: (e) => {
       if (e.type === 'turn') {
@@ -194,10 +198,12 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
         live.dropped?.(id); // Gemini needs no answer to it
         continue;
       }
-      const { ok, response } = result;
+      const { ok, response, pictures } = result;
       emit({ type: 'toolEnd', id, name, ok, output: response.output ?? response.error });
-      done.push({ id, name, response });
+      done.push({ id, name, response, ...(pictures?.length ? { parts: pictures } : {}) });
     }
+    const mark = done.length ? checklist() : null; // after the toolEnds, which tick the trail
+    if (mark) done.at(-1).response.checklist = mark;
     if (done.length) live.respond(done);
     flush();
   }
@@ -222,12 +228,14 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
           const parsed = parse(tool, input);
           dispatched = true;
           emit({ type: 'dispatch', id, requestId: owner.id });
-          return tool.execute(parsed, { signal: ac.signal, spoke: spoke.signal, toolCallId: id, requestId: owner.id, said: () => owner.text });
+          return tool.execute(parsed, { signal: ac.signal, spoke: spoke.signal, toolCallId: id, requestId: owner.id, said: () => owner.text, awaiting: () => [...running.values()].filter((e) => e.owner === owner && LOOKUPS.has(e.name)).map((e) => e.name) });
         });
         ac.signal.throwIfAborted();
         const content = typeof raw === 'string' ? raw : raw?.content ?? '';
         const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-        for (const b of parts) if (b.type === 'image') live.pushImage(b.data, b.mediaType);
+        const images = parts.filter((b) => b.type === 'image');
+        const pictures = live.answersWithPictures ? images.map((b) => ({ inlineData: { data: b.data, mimeType: b.mediaType } })) : [];
+        if (!live.answersWithPictures) for (const b of images) live.pushImage(b.data, b.mediaType);
         const output = parts.filter(b => b.type === 'text').map(b => b.text).join('\n');
         if (name === 'open' && dispatched) owner.completed = output;
         if (!dispatched) emit({ type: 'skipped', id, requestId: owner.id, cause: 'duplicate' });
@@ -240,10 +248,12 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
           response.note = owner.note;
           owner.note = null;
         }
-        return { ok: true, response };
+        return { ok: true, response, pictures };
       } catch (err) {
         if (!dispatched && !ac.signal.aborted) emit({ type: 'skipped', id, requestId: owner.id, cause: 'rejected' });
-        return { ok: false, response: { error: err?.message || String(err) } };
+        // A failed step can come with a picture of the window as it is now (tools.mjs).
+        const pictures = live.answersWithPictures && !ac.signal.aborted ? (err?.pictures ?? []).map((b) => ({ inlineData: { data: b.data, mimeType: b.mediaType } })) : [];
+        return { ok: false, response: { error: err?.message || String(err) }, pictures };
       }
     }
     const ordered = serialized(name, owner.text);

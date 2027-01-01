@@ -16,7 +16,10 @@ const where = {
   open: ['Search for Toyota here', 'search here for Toyota', 'search for YouTube here for Toyota here', 'ارجع ليوتيوب', 'ارجع لصفحة اليوتيوب', 'الصفحة المفتوحة', 'المفتوحة', 'ابحث هنا عن BMW', 'ابحث عن BMW في يوتيوب المفتوح', 'ابحث في التاب الأول عن BMW', 'go back to YouTube', 'search BMW in the open page', 'the open one', 'the first tab'],
 };
 for (const [want, list] of Object.entries(where)) for (const t of list) assert.equal(destination(t), want, t);
-for (const t of ['ابحث عن BMW في يوتيوب', 'لا مو تبويب جديد، الصفحة المفتوحة', 'مرحبا', '']) assert.equal(destination(t), null, t);
+for (const t of ['ابحث عن BMW في يوتيوب', 'مرحبا', '']) assert.equal(destination(t), null, t);
+// Regression: "don't open a new page, search in the open tab" named both, so nothing was settled and a new page opened.
+for (const t of ['لا مو تبويب جديد، الصفحة المفتوحة', 'لا تفتح صفحة جديدة في نون، ابحث بالصفحة بالتاب المفتوح', 'لا تفتح لي تاب جديد', 'ابحث في نون بدون تبويب جديد', "don't open a new tab", 'search noon without opening a new page']) assert.equal(destination(t), 'open', t);
+for (const t of ['لا، تبويب جديد', 'no, a new tab', 'افتح صفحة جديدة']) assert.equal(destination(t), 'new', t);
 assert.equal(siteIn('ارجع لليوتيوب')?.id, 'youtube');
 assert.equal(siteOf('https://m.youtube.com/watch?v=1')?.id, 'youtube');
 assert.equal(siteOf('https://notyoutube.com/'), null);

@@ -40,17 +40,19 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
 /**
  * languages: BCP-47 codes they speak (or a function), so their words are written down in the right language; empty: detected.
  * voiceLanguage: the language her voice speaks (or a function), for models that take one; dropped if the model refuses it.
+ * fallbackModel: takes over for the rest of the call when the model's own limit is used up (the free plan gives each
+ * model its own); emits {type:'model', model, why:'quota'}.
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, languages = null, voiceLanguage = '', connect }) {
+export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, fallbackModel = null, voice, systemInstruction = '', tools, languages = null, voiceLanguage = '', connect, soFar = null }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   let accent = true; // the voice's language, until the model turns it down
   let talk = [], retell = null; // what was said, and how a call that started over is told it (restart)
   let hints = true; // the language codes, until the model turns them down
-  const live = { state: 'closed' };
+  const live = { state: 'closed', answersWithPictures: true };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
   const hangUp = () => {
@@ -83,6 +85,15 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     if (!(spoken().length || accentCode()) || !/language|transcription|invalid argument|unknown name|unsupported/i.test(String(why ?? ''))) return false;
     emit({ type: 'refused', what: accentCode() ? 'voice language' : 'languages heard' });
     if (accentCode()) accent = false; else hints = false;
+    return true;
+  };
+  // The limit is per model: the older one carries on, told what was said so far. False when there is none to go to.
+  const otherModel = (why) => {
+    if (reasonFor(why) !== 'quota' || !fallbackModel || model === fallbackModel) return false;
+    model = fallbackModel;
+    remember(); heard = said = '';
+    handle = null; tries = 0; retell = retell ?? soFar;
+    emit({ type: 'model', model, why: 'quota' });
     return true;
   };
   const config = () => ({
@@ -136,6 +147,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   }
 
   function onClose(e) {
+    if (otherModel(e?.reason)) return open(false);
     const why = reasonFor(e?.reason);
     if (why) return fail(why, e.reason);
     if (refusedHints(e?.reason)) return open(!!handle);
@@ -169,6 +181,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
+      if (otherModel(err?.message)) return open(false);
       if (!reasonFor(err?.message) && refusedHints(err?.message)) return open(resuming);
       fail(reasonFor(err?.message) ?? 'network', err?.message);
     }
@@ -199,7 +212,8 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     pushImage(data, mimeType = 'image/png') { send('sendRealtimeInput', { video: { data: b64(data), mimeType } }); },
     /** A line of text for her to take in and answer (e.g. a background agent's news). */
     pushNote(text) { send('sendRealtimeInput', { text: String(text) }); },
-    /** Tool results: [{id, name, response}] with the ids from toolCall. */
+    /** Tool results: [{id, name, response, parts?}] with the ids from toolCall. parts: a tool's own pictures. Sent as a video
+     *  frame beside the answer they don't reach the model before it goes on (it clicked by guesswork, 2027-01-01). */
     respond(functionResponses) { send('sendToolResponse', { functionResponses }); },
   });
 }

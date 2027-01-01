@@ -57,7 +57,7 @@ export function jobKinds(text, { agentCheck = wantsAgent } = {}) {
 const TOOL_KIND = {
   act_in_app: 'computer', read_window: 'computer', list_windows: 'computer', browser_tab: 'computer', take_screenshot: 'computer',
   write_file: 'code', run_command: 'code',
-  send_agent: 'agents', draw: 'draw', under_mouse: 'draw', web_search: 'web', web_fetch: 'web',
+  send_agent: 'agents', draw: 'draw', under_mouse: 'draw', web_search: 'web', web_fetch: 'web', site_items: 'web',
 };
 export const kindOfTool = (name) => TOOL_KIND[name] ?? null;
 

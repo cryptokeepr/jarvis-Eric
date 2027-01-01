@@ -24,7 +24,11 @@ export const searches = (text) => SEARCH.test(normalize(text));
 /** Where they said to work: 'new' (another tab), 'open' (one that's there), or null when they didn't say. The words have
  *  to be about a tab or the site ("search it for his new album" isn't), or be a short answer on their own ("الجديد"). */
 export function destination(text) {
-  const t = normalize(text), short = t.split(' ').length <= 4 && !searches(text);
+  // "Don't open a new page, search in the open tab" names both and means one. A bare "no, a new tab" is a correction.
+  const FILL = '(?: (?:ابي|ابغي|ابغى|اريد|ما|في|لي|a|an|any|in|to|want|up|me))*', MAKE = ' (?:تفتح|تفتحي|تفتحلي|افتح|فتح|تسوي|استخدم|open|opening|make|making|use|using)';
+  const NOT = new RegExp(`(?:^| )(?:(?:لا|ما|بدون|بلا|من غير|مو|مش|not|don t|dont|without|never)${FILL}${MAKE}${FILL}|بدون|بلا|مو|مش|not|without|no)(?: ${TAB} (?:${NEW}|(?:ال)?(?:ثاني|ثانيه|ثانية))| (?:new|another) (?:tab|page|window))(?= |$)`, 'g');
+  const whole = normalize(text), t = whole.replace(NOT, ' ').replace(/\s+/g, ' ').trim(), negated = t !== whole;
+  const short = t.split(' ').length <= 4 && !searches(text);
   const place = `(?:${TAB}|${SITES.map((s) => s.words).join('|')})`;
   const OPEN = '(?:ال)?(?:مفتوح|حالي|موجود|قديم)(?:ه|ة)?', NTH = '(?:ال)?(?:اول|اولى|ثاني|ثانيه|ثانية|ثالث|ثالثه|ثالثة|اخير|اخيره|اخيرة)';
   const fresh = has(`${place} (?:ال)?${NEW}|(?:a |the )?new (?:tab|page|window|youtube)|another tab|${OPENS} (?:موقع )?(?:${SITES.map((s) => s.words).join('|')})`, t)
@@ -33,6 +37,7 @@ export function destination(text) {
     + '|(?:this|that|same|current|existing|open|opened|first|second|third|last) (?:tab|page)|(?:back|return|switch) to (?:the |my )?(?:youtube|you tube|tab|page)|(?:search|look|in|on) here|here(?: please| now)?$|here for', t)
     || (short && has(`${OPEN}|${NTH}|(?:the )?(?:open|first|second|third|last|current|existing) one|here|the open`, t));
   // Both ("not a new tab, the open one"): words alone don't settle it.
+  if (negated && !fresh) return 'open';
   return fresh === there ? null : fresh ? 'new' : 'open';
 }
 

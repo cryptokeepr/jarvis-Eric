@@ -19,7 +19,7 @@ export const FAIL_LIMIT = 3;
 // ponytail: checks that ran nothing (a stale screenshot) that are free per request before they count as failures, so
 // take_screenshot then a stale click_at can't alternate forever. Eric's v0.2.9 Live call needed 2 in one turn.
 export const RAN_NOTHING_FREE = 3;
-export const STUCK_MESSAGE = "these app steps keep failing: stop, take_screenshot once to see what's actually on screen, then either hand it to the operator (send_agent with type operator and a complete brief) or tell the user what's blocking it. No more act_in_app this request.";
+export const STUCK_MESSAGE = "these app steps keep failing: stop, take_screenshot once to see what's actually on screen, then either hand it to the operator (send_agent with type operator and a complete brief; in a voice call only if they asked for an agent) or tell the user what's blocking it. No more act_in_app this request.";
 // ponytail: with goals on, web searches in one request: SEARCH_ALIKE much the same, SEARCH_MAX in all. A Live call looked
 // for one brand's earphones 10 ways in one turn, on a paid line; comparing a few different things took it 5.
 export const SEARCH_ALIKE = 4;
@@ -27,6 +27,11 @@ export const SEARCH_MAX = 8;
 export const SEARCH_MESSAGE = "you've searched enough for this request: no more web_search until they speak again. Tell them now what you found, say plainly what you couldn't find, and ask what they'd like next.";
 // Up, down, then up again (or the reverse) in one request, with nothing done in between, is hunting.
 export const SCROLL_MESSAGE = "you've already scrolled both ways here: stop scrolling. If what they want is on screen, use it; if not, tell them you can't find it on this page and ask.";
+// ponytail: marks on things on screen that couldn't be placed, or pages site_items couldn't read, per request: a Live
+// call tried one ring 9 times, scrolling for minutes in between.
+export const PLACE_LIMIT = 2;
+export const PLACE_MESSAGE = "that failed twice: stop. Don't scroll or try it another way. Tell them in one short sentence that you couldn't do it, and what they could do or point at instead.";
+const placing = (name, args) => name === 'site_items' || (name === 'draw' && (args?.beats ?? []).some((b) => (b?.marks ?? []).some((m) => m?.at || m?.tie)));
 const wordsOf = (q) => new Set(String(q ?? '').toLowerCase().replace(/\bsite:\S+/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []);
 // Much the same search: at least half of the shorter one's words are in the other, and one's first word (what it's about,
 // mostly) too, so "Rolex price SAR" after "Omega price SAR" is a comparison.
@@ -159,7 +164,12 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
         } else if (t.name === 'act_in_app' || t.name === 'open' || t.name === 'draw') Object.assign(hunt, { way: null, turns: 0 }); // something was done there
       }
       const goal = goals ? goalOf(t.name, args) : null;
-      if (fails.req !== req) fails = { req, n: 0, by: new Map(), pixels: 0, free: 0 };
+      if (fails.req !== req) fails = { req, n: 0, by: new Map(), pixels: 0, free: 0, places: 0 };
+      const place = goals && placing(t.name, args);
+      if (place && fails.places >= PLACE_LIMIT) {
+        log('tool_outcome', { id, name: t.name, ok: false, reason: 'loop_guard', fails: fails.places });
+        throw new Error(PLACE_MESSAGE);
+      }
       const mine = fails; // counted into the request this call started in, even if it ends in a later one
       // FAIL_LIMIT spent on words or ids still leaves clicking by pixels GOAL_LIMIT tries in all (worked or not: a
       // click_at rarely fails): a canvas page (Google Docs) has no words for click_text to find, and a click_at from a
@@ -190,6 +200,7 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
         if (!err && !blind) lastSig.set(t.name, sig);
         log('tool_outcome', { id, name: t.name, ok: !err, changed: err || prev == null ? null : sig !== prev, same, ms: Date.now() - t0, ...(err ? { reason: reasonOf(msg), ...(SCREEN_TOOLS.has(t.name) ? { error: errorText(msg) } : {}) } : {}) });
       }
+      if (place && err && !err.ranNothing && !ctx?.signal?.aborted) mine.places++;
       // A goal that worked starts over (every page of a wizard ends in "Next": one goal, many pages). A check that
       // stopped the call before anything ran (ranNothing: the screenshot was out of date) isn't a try at it, for the first RAN_NOTHING_FREE in a request.
       if (goals && t.name === 'act_in_app' && !ctx?.signal?.aborted && !(err?.ranNothing && mine.free++ < RAN_NOTHING_FREE)) { if (err) { mine.n++; if (goal) mine.by.set(goal, (mine.by.get(goal) ?? 0) + 1); } else if (goal) mine.by.delete(goal); }
