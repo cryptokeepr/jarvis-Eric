@@ -13,6 +13,7 @@
 //   {type:'toolCall', calls}       [{id, name, args}]; answer with respond()
 //   {type:'toolCancel', ids}       Gemini dropped those calls (you cut in): abort them
 //   {type:'error', reason, message}  reason: key | quota | network | dropped; the call is over
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_LIVE_MODEL } from './voicemode.mjs';
 
 export const LIVE_IN_RATE = 16000;
@@ -47,6 +48,8 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  */
 export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, fallbackModel = null, voice, systemInstruction = '', tools, languages = null, voiceLanguage = '', connect, soFar = null }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
+  // The overlay outlives a call and drops audio of replies it knows are over, so no call may reuse another's ids.
+  const run = randomUUID();
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   let accent = true; // the voice's language, until the model turns it down
@@ -74,7 +77,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, fallbackMode
     if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
     if (said) emit({ type: 'caption', who: 'jarvis', text: said, done: true });
     remember();
-    if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
+    if (audioOut) emit({ type: 'audioEnd', id: `live-${run}-${turn}` });
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
 
@@ -135,7 +138,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, fallbackMode
       if (!d?.data || !/^audio\//.test(d.mimeType ?? '')) continue;
       audioOut = true;
       setState('speaking');
-      emit({ type: 'audio', id: `live-${turn}`, rate: Number(d.mimeType.match(/rate=(\d+)/)?.[1]) || LIVE_OUT_RATE, pcm: d.data });
+      emit({ type: 'audio', id: `live-${run}-${turn}`, rate: Number(d.mimeType.match(/rate=(\d+)/)?.[1]) || LIVE_OUT_RATE, pcm: d.data });
     }
     // Thinking starts with her first output that isn't already her voice (or a tool call), never while they still talk.
     if (live.state === 'listening' && (c.modelTurn?.parts?.length || c.outputTranscription?.text)) setState('thinking');

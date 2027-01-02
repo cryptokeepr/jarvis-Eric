@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createLive } from '../live.mjs';
 import { createSpeaker } from '../speaker.mjs';
 
 const noop = () => {};
@@ -96,5 +97,18 @@ for (const linux of [true, false]) {
   out.stop();
   assert.equal(out.played(), null);
   assert.ok(out.finished('replacement'));
+}
+{ // Live calls one after another are all heard: the overlay outlives them, so a call may not reuse another's reply ids.
+  const { out, starts } = player(false);
+  for (let call = 1; call <= 3; call++) {
+    let server = null;
+    const live = createLive({ key: 'k', emit: (e) => { if (e.type === 'audio') out.handle({ id: e.id, rate: e.rate, pcm: e.pcm }); else if (e.type === 'audioEnd') out.handle({ id: e.id, end: true }); },
+      connect: async ({ callbacks }) => { server = callbacks.onmessage; return { close: noop }; } });
+    await live.start?.();
+    server({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: chunk } }] } } });
+    server({ serverContent: { turnComplete: true } });
+    assert.equal(starts.length, call, `call ${call} is heard`);
+    live.stop?.(); out.handle({ stop: true });
+  }
 }
 console.log('voiceout tests: passed');

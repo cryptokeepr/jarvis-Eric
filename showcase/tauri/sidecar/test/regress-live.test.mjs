@@ -81,9 +81,10 @@ await cp('CP-1 Live call opens, answers a text turn with text and voice, and han
   const ev = agentEvents(uis);
   assert.deepEqual(ev.map((e) => e.type), ['start', 'text', 'text', 'done']);
   assert.equal(ev.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'It is noon.');
-  assert.equal(ev.at(-1).speech, 'live-0', 'the reply bubble is tied to her voice');
-  assert.deepEqual(uis.find((m) => m.kind === 'speech' && m.pcm), { kind: 'speech', id: 'live-0', rate: 24000, pcm: 'AAAA' });
-  assert.ok(uis.some((m) => m.kind === 'speech' && m.id === 'live-0' && m.end), 'her voice ends with the turn');
+  const voiceId = ev.at(-1).speech;
+  assert.match(voiceId, /^live-.+-0$/, 'the reply bubble is tied to her voice');
+  assert.deepEqual(uis.find((m) => m.kind === 'speech' && m.pcm), { kind: 'speech', id: voiceId, rate: 24000, pcm: 'AAAA' });
+  assert.ok(uis.some((m) => m.kind === 'speech' && m.id === voiceId && m.end), 'her voice ends with the turn');
   assert.ok(uis.some((m) => m.turn === true), 'the listening bubble makes way for her reply');
   // Tap hangs up: socket closed, mic off, overlay closed, logged with the turn count.
   assert.equal(call.hangUp('tap'), true);
