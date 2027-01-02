@@ -32,10 +32,14 @@
     /* Never selectable: a stray triple-click or Select All tints a selected canvas solid grey over its whole box. */
     -webkit-user-select: none; user-select: none; }
   canvas:active { cursor: grabbing; }
+  :focus-visible { outline: 2px solid var(--roam-mint); outline-offset: 3px; }
+  .roam-surface { background: var(--roam-panel); color: var(--roam-ink); border: 1px solid var(--roam-edge); border-radius: var(--roam-radius); font-family: var(--roam-mono); }
+  @media (prefers-reduced-motion: reduce) { .roam-surface { transition: none !important; } }
 </style>
 </head>
 <body>
 <canvas id="stage" aria-label="Jarvis roaming the desktop"></canvas>
+<script src="jarvis/style.js"></script>
 <script src="jarvis/core.js"></script>
 <script src="jarvis/markdown.js"></script>
 <script src="jarvis/sfx.js"></script>

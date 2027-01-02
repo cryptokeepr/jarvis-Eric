@@ -1,0 +1,82 @@
+/* The Pixel style: the setup guide's LED world. Stepped frames, dashed lines, square lights and Doto headings on a dotted
+   screen. Only the look: panel.css lays the same page out for both styles, and new.css is this file's opposite. */
+:root {
+  --rail: transparent; --hover: rgba(120, 255, 226, 0.07); --selected: #0a2a28;
+  --mark: #1e3f3d; --removed: #12302e; --fresh: #0a2a28; --confirm-blink: #ff8a78;
+  --thumb-light: rgba(120, 255, 226, 0.6); --clear: transparent; --radius: 0px;
+  --s: 2px;
+  --steps: polygon(
+    calc(var(--s) * 2) 0, calc(100% - var(--s) * 2) 0, calc(100% - var(--s) * 2) var(--s), calc(100% - var(--s)) var(--s),
+    calc(100% - var(--s)) calc(var(--s) * 2), 100% calc(var(--s) * 2), 100% calc(100% - var(--s) * 2),
+    calc(100% - var(--s)) calc(100% - var(--s) * 2), calc(100% - var(--s)) calc(100% - var(--s)),
+    calc(100% - var(--s) * 2) calc(100% - var(--s)), calc(100% - var(--s) * 2) 100%, calc(var(--s) * 2) 100%,
+    calc(var(--s) * 2) calc(100% - var(--s)), var(--s) calc(100% - var(--s)), var(--s) calc(100% - var(--s) * 2),
+    0 calc(100% - var(--s) * 2), 0 calc(var(--s) * 2), var(--s) calc(var(--s) * 2), var(--s) var(--s), calc(var(--s) * 2) var(--s));
+}
+.frame {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(80, 210, 190, 0.07) 0.9px, transparent 1.3px) 0 0 / 8px 8px,
+    var(--bg);
+  border-color: var(--line-hi);
+}
+/* Icons: the same ones as in the new style, as squares on a 12 by 12 grid. */
+.frame svg[data-icon] { width: 18px; height: 18px; flex: none; fill: currentColor; }
+#head-model svg[data-icon], .quick button svg[data-icon] { width: 12px; height: 12px; }
+
+/* ---------- header ---------- */
+.split { border-top-style: dashed; }
+.side { border-right-style: dashed; }
+.nav .section-start { border-top-style: dashed; }
+/* Jarvis stands on a small LED pad, like the setup guide's. */
+.avatar { background: radial-gradient(closest-side, rgba(120, 255, 226, 0.10), transparent) 50% 92% / 70% 22% no-repeat; }
+#title { letter-spacing: 0.02em; text-shadow: 0 0 14px rgba(120, 255, 226, 0.35); }
+#now::before { width: 8px; height: 8px; border-radius: 0; }
+#now[data-state=ready]::before { box-shadow: 0 0 6px rgba(120, 255, 226, 0.9), 0 0 14px rgba(120, 255, 226, 0.35); }
+#now[data-state=busy]::before { background: var(--accent); animation: led-blink 0.9s steps(2) infinite; }
+.head button, #head-model, .quick button { clip-path: var(--steps); }
+#head-update.primary { font-weight: 700; letter-spacing: 0.04em; }
+#head-update.primary:hover:not(:disabled) { background: var(--accent-hi); color: var(--accent-ink); }
+
+/* ---------- sidebar: the current page sits in the accent LED frame ---------- */
+.navi.px { --bc: transparent; --fill: transparent; background: var(--bc); background-clip: border-box; border: 0; height: calc(100% - 2px); transition: color 120ms steps(2, end); }
+.navi.px:hover { --fill: var(--hover); background: var(--bc); color: var(--ink); }
+.navi.px[aria-current="page"] { --bc: var(--accent); --fill: var(--selected); background: var(--bc); color: var(--accent); font-weight: 700; }
+.navi.px:focus-visible { --bc: var(--ink); outline: none; }
+
+/* ---------- buttons, tabs and choices ---------- */
+.frame .btn { padding: 9px 13px; font-size: var(--t-small); white-space: normal; }
+.frame .btn.mini { padding: 6px 11px; }
+.frame .link { font-size: var(--t-small); }
+.looktile .name { text-transform: uppercase; }
+.tab { letter-spacing: 0; }
+.picks .chord { padding: 4px; }
+.picks .chord .cap { height: auto; min-height: 26px; min-width: 0; padding: 5px 10px 7px; font-size: var(--t-small); }
+.picks .chord:hover { --bc: var(--line-hot); }
+.picks .chord[aria-checked="true"] { --bc: var(--accent); --fill: var(--selected); }
+#pane-shortcuts .cap { padding-inline: 7px; }
+.picks .chord, .picks .cap { max-width: 100%; }
+
+/* ---------- Home: the question, the quick actions, what happened, tokens ---------- */
+/* The field is drawn like .px: its colour is the frame, ::before the inside. */
+.ask-box { position: relative; isolation: isolate; border: 0; border-radius: 0; padding: 10px 10px 10px 18px; background: var(--line-hot); clip-path: var(--steps); }
+.ask-box::before { content: ""; position: absolute; inset: 2px; z-index: -1; background: #061719; clip-path: var(--steps); }
+.ask-box:focus-within { outline: none; background: var(--accent); }
+.quick { margin-inline: -6px; }
+.ghead h2 { letter-spacing: 0.01em; }
+#activity .item, .item.mem { border-bottom-style: dashed; }
+.usage-group { border-top-style: dashed; }
+.usage-card { clip-path: var(--steps); }
+/* A day is a stack of LED cells rather than a smooth column. */
+.usage-bar { border-radius: 0; background: repeating-linear-gradient(to top, var(--accent-lo) 0 3px, transparent 3px 4px); }
+.usage-day:last-child .usage-bar { background: repeating-linear-gradient(to top, var(--accent) 0 3px, transparent 3px 4px); }
+
+/* ---------- lists ---------- */
+.wn-kind { border-radius: 0; }
+.wn-kind.k-improved { background: var(--line-hi); color: var(--ink); }
+.item.wn.fresh { border-inline-start: 0; }
+#compact-pages { font-family: var(--mono); }
+
+/* clip-path cuts an outline off, so a clipped control shows keyboard focus as a filled frame instead. */
+.head button:focus-visible, .quick button:focus-visible { outline: none; background: var(--ink); color: var(--accent-ink); }
+#head-model:has(:focus-visible) { outline: none; background: var(--hover); color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { #now[data-state=busy]::before { animation: none; } }

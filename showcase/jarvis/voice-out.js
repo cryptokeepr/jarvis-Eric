@@ -15,7 +15,19 @@
   // text it said. Drawings pace their marks to it (ink.js).
   let rate = 15, secs = 0;
   // Replies that are over: their end arrived, or they were stopped or replaced (auto-listen waits for this).
-  const over = new Set();
+  // Only one reply streams at a time. Remember the last closed sequence per speaker, not every chunk or reply.
+  const closed = new Map();
+  const sequence = (rid) => /^s([a-f0-9-]+):(\d+)$/.exec(rid);
+  const isOver = (rid) => {
+    const m = sequence(rid);
+    return m ? closed.get(m[1]) >= Number(m[2]) : closed.has(rid);
+  };
+  function markOver(rid) {
+    if (isOver(rid)) return;
+    const m = sequence(rid);
+    closed.set(m ? m[1] : rid, m ? Number(m[2]) : 0);
+    if (closed.size > 20) closed.delete(closed.keys().next().value);
+  }
   // The feelings in a reply (speech.mjs cueFeel): [where it starts in characters, feeling], from the brain ahead of the
   // audio. Placed in time by how much of the reply has played (pauses for tools don't count) and how fast it talks.
   const feels = new Map();
@@ -33,7 +45,6 @@
     }
     return heard;
   }
-  const isOver = (x) => { over.add(x); if (over.size > 20) over.delete(over.values().next().value); };
 
   const ctx = () => {
     if (!ac) {
@@ -42,7 +53,9 @@
       try { ac = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' }); } catch { ac = new AudioContext({ latencyHint: 'interactive' }); }
       out = ac.createGain();
       meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
-      out.connect(meter); meter.connect(ac.destination);
+      // The volume setting comes after the meter, so a quiet voice still moves the mouth fully.
+      vol = ac.createGain(); vol.gain.value = volume;
+      out.connect(meter); meter.connect(vol); vol.connect(ac.destination);
     }
     if (ac.state !== 'running') ac.resume().catch(() => {});
     return ac;
@@ -57,7 +70,7 @@
   };
 
   const stop = () => {
-    if (id) isOver(id);
+    if (id) markOver(id);
     id = null; endAt = 0;
     if (!ac || !live.size) return;
     const t = ac.currentTime;
@@ -83,16 +96,19 @@
     s.onended = () => live.delete(s);
   };
 
+  let vol = null, volume = 1;
   R.voiceOut = {
+    setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; if (vol) vol.gain.value = volume; },
     handle(m) {
       if (m.stop) return stop();
+      if (isOver(m.id)) return;
       if ('feel' in m) {
         if (!feels.has(m.id)) { feels.set(m.id, []); if (feels.size > 8) feels.delete(feels.keys().next().value); }
         feels.get(m.id).push([m.at ?? 0, m.feel]);
         return;
       }
       if (m.end) { // the last chunk is already scheduled
-        isOver(m.id);
+        markOver(m.id);
         if (m.id === id && m.chars > 20 && secs > 1) rate = Math.min(30, Math.max(8, rate * 0.6 + (m.chars / secs) * 0.4));
         return;
       }
@@ -102,6 +118,8 @@
     cps: () => rate,
     // Seconds of the current reply heard so far (waits for chunks that came late don't count), or null with none.
     played,
+    // A reply is still being said: more of it is coming, or some is still sounding.
+    speaking() { return id != null && (!isOver(id) || this.playing()); },
     // The feeling in what's being said right now (null: none, or nothing playing).
     feel() {
       const list = feels.get(id);
@@ -113,7 +131,7 @@
     },
     lead: () => lead,
     // That reply has nothing left to play: its end arrived (or it was stopped), and nothing is still sounding.
-    finished(rid) { return !this.playing() && (!rid || over.has(rid)); },
+    finished(rid) { return !this.playing() && (!rid || isOver(rid)); },
     // Smoothed RMS, roughly 0 (quiet) to 1 (loud speech).
     level() {
       if (!this.playing()) return (lv = 0);

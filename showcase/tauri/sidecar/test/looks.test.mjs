@@ -7,7 +7,7 @@ import { DEFAULT_VOICE } from '../fish.mjs';
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 const side = src('../sidekick.mjs'), guide = src('../../../onboarding/onboarding.js');
 const looks = [...side.slice(side.indexOf('const LOOKS = ['), side.indexOf('];', side.indexOf('const LOOKS = ['))).matchAll(/\['(\w+)', '([^']+)', (DEFAULT_VOICE|'(\w+)')\]/g)];
-assert.deepEqual(looks.map((m) => m[1]), ['jarvis', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'JARVIS first (the default); the old blob and Anime Girl are gone');
+assert.deepEqual(looks.map((m) => m[1]), ['jarvis', 'roamie', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'JARVIS first (the default), then Roamie; Anime Girl is gone');
 const voices = Object.fromEntries(looks.map((m) => [m[1], m[4] ?? null]));
 assert.equal(DEFAULT_VOICE, '2680da81de8348a68e1f4dbaa79272f1');
 assert.equal(voices.jarvis, 'e13fa398a7f445a685316a3de6089ce7');
@@ -20,12 +20,24 @@ assert.equal(voices.rita, '84aadb575ed74e9aa44ba7ab8619d1a1');
 assert.equal(voices.ultren, '06cfdb3653a4496983d6ad77f98cc184');
 assert.equal(voices.glayos, 'ee885900b0874d12b1c3439d1e56cc95');
 for (const [, id, label] of looks) assert.ok(guide.includes(`['${id}', '${label}']`), `the setup guide offers ${label}`);
-// Each look greets you in its voice when picked, with the words Settings and the setup guide show.
+// Spoken greetings match the setup guide; the Settings header only waves.
 {
   const obj = (text, name) => new Function(`return ${text.match(new RegExp(`const ${name} = (\\{[^}]*\\})`))[1]}`)();
   const said = obj(side, 'LOOK_GREETINGS');
   assert.deepEqual(Object.keys(said), looks.map((m) => m[1]), 'a greeting for every look');
-  assert.deepEqual(obj(src('../../../panel/panel.js'), 'QUIPS'), said, 'Settings shows the spoken greeting');
+  const panel = src('../../../panel/panel.js');
+  const react = new Function('avatar', 'state', 'seen', 'quip', `${panel.match(/function react\(\) \{[\s\S]*?\n  \}/)[0]}\nreact();`);
+  const seen = {}, lines = [], actions = [];
+  const avatar = { setLook(id) { this.look = id; }, setForm() {}, act: (name) => actions.push(name) };
+  for (const [i, [, look]] of looks.entries()) {
+    react(avatar, { look, status: {}, update: {} }, seen, (line) => lines.push(line));
+    assert.equal(avatar.look, look);
+    assert.equal(actions.length, i, 'wave only when switching looks');
+    assert.deepEqual(lines, [], 'switching looks does not add a header line');
+  }
+  assert.ok(actions.every((name) => name === 'wave'));
+  react(avatar, { look: avatar.look, status: {}, update: { available: '1.2.3' } }, seen, (line) => lines.push(line));
+  assert.deepEqual(lines, ['Jarvis 1.2.3 is here!'], 'update notices still appear');
   assert.deepEqual(obj(guide, 'LOOK_QUIPS'), said, 'the setup guide shows the spoken greeting');
   const set = side.slice(side.indexOf('function setLook('), side.indexOf('\n}\n', side.indexOf('function setLook(')));
   assert.match(set, /if \(changed && VOICE_ON\(\) && !busy\)/, 'only for a new look, with voice on, and not over a reply');
@@ -35,6 +47,25 @@ for (const [, id, label] of looks) assert.ok(guide.includes(`['${id}', '${label}
   assert.match(side, /Personality: \$\{LOOK_STYLE\[config\.look\] \?\? LOOK_STYLE\.jarvis\}/);
   assert.match(side, /style: LOOK_STYLE\[config\.look\]/);
   assert.match(side, /your name and your voice: \$\{LOOKS\.slice\(0, -1\)/);
+}
+
+// Check every reaction pixel, including the tail and JARVIS's expanding brackets.
+{
+  const kit = src('../../../jarvis/10-dither.js');
+  const reactions = kit.slice(kit.indexOf('const ICONS ='), kit.indexOf('const drawHands ='));
+  const make = new Function('gw', 'put', 'form', `const o = { compactReactions: true }, P = 4, L = 4;
+    ${reactions}
+return { cornerIcon, bubble, icons: Object.keys(ICONS) };`);
+  const R = { clamp: (v, a, b) => Math.max(a, Math.min(v, b)) };
+  new Function('window', src('../../../jarvis/jarvis.js'))({ Jarvis: R });
+  for (const [gw, gh] of [[50, 37], [52, 38]]) for (const form of ['default', 'small', 'cursor']) {
+    const put = (x, y) => assert.ok(x >= 0 && x < gw && y >= 0 && y < gh, `reaction clipped at ${x},${y}`);
+    const { cornerIcon, bubble, icons } = make(gw, put, form);
+    for (const icon of icons) for (const bob of [0, 1]) {
+      bubble(...cornerIcon(icon, false, bob), icon);
+      R.jarvis.readout({ put, L: 4 }, ...cornerIcon(icon, true, bob), icon, 1, 3, true);
+    }
+  }
 }
 
 // The characters draw at every size without throwing, inside their area, and the sprites are well formed.
@@ -65,8 +96,17 @@ assert.match(src('../../../desktop.html'), /canvas \{[^}]*-webkit-user-select: n
 // Regression: after a drawing the Sidekick stopped following the cursor and hopped away from it instead.
 {
   const agent = src('../../../jarvis/agent.js'), rel = agent.slice(agent.indexOf('async release()'), agent.indexOf('place: (x, y) =>'));
+  const home = new Function('pinSpot', 'R', `${agent.slice(agent.indexOf('const penHome ='), agent.indexOf('const hand ='))} return penHome();`);
+  assert.deepEqual(home({ x: 940, y: 120 }, { sidebar: { dock: () => [10, 20] } }), [940, 120], 'the pin wins over the cursor and sidebar');
+  assert.match(rel, /if \(pinSpot\) api\.pin\(pinSpot\.x, pinSpot\.y\)/, 'restore the fixed anchor after drawing');
   assert.match(agent, /pen\.follow = !!station\.byCursor/, 'take() remembers whether it was following the cursor');
   assert.match(rel, /if \(pen\.follow && presence\.ptr\) station\.byCursor = presence\.ptr\.slice\(\)/, 'release() goes back to following');
+}
+
+// Vector hands read Jarvis.glass during the greeting, including outside the desktop overlay.
+for (const page of ['panel', 'onboarding']) {
+  const html = src(`../../../${page}/index.html`);
+  assert.match(html, /jarvis\/core\.js[^]*jarvis\/glass\.js[^]*jarvis\/10-dither\.js/, `${page} loads the drawing palette before the avatar`);
 }
 
 // The bubbles, tags and step list draw with glass.js, so the overlay loads it before them.
@@ -99,5 +139,42 @@ for (const who of ['sarah', 'adrian', 'rita', 'ultren', 'glayos']) {
 assert.match(side, /const DEFAULT_LOOK = 'jarvis';/);
 assert.match(side, /look: DEFAULT_LOOK, introDone/, 'a fresh install starts as JARVIS');
 assert.match(side, /if \(!LOOKS\.some\(\(\[id\]\) => id === config\.look\)\) config\.look = DEFAULT_LOOK;/, 'a gone look falls back to JARVIS');
-assert.ok(!/'anime'|Anime Girl/.test(side + guide + src('../../../panel/panel.js') + src('../../../jarvis/host.js') + src('../../../jarvis/people.js')), 'Anime Girl is gone');
+assert.ok(!/'anime'|Anime Girl/.test(side + guide + src('../../../panel/panel.js') + src('../../../jarvis/host.js')), 'Anime Girl is gone');
 assert.equal(window.Jarvis.people.anime, undefined);
+// Exercise the desktop vector path, not just the cell fallback used above.
+{
+  const R = {};
+  class Path2D {
+    constructor(d) { assert.doesNotMatch(d, /NaN|Infinity|undefined/); this.d = d; }
+  }
+  for (const file of ['people', 'jarvis']) new Function('window', 'Path2D', src(`../../../jarvis/${file}.js`))({ Jarvis: R }, Path2D);
+  const art = { ...R.people, roamie: R.classic, jarvis: R.jarvis };
+  for (const size of [88, 44, 26]) {
+    const portraits = new Set();
+    for (const id of [...looks.map((m) => m[1]), 'ken']) {
+      const calls = [];
+      function gradient(...args) {
+        assert.ok(args.every(Number.isFinite), `${id} ${size} gradient bounds`);
+        return { addColorStop(offset, color) { assert.ok(offset >= 0 && offset <= 1 && typeof color === 'string'); } };
+      }
+      let depth = 0;
+      const ctx = { save() { depth++; }, restore() { assert.ok(--depth >= 0); }, createLinearGradient: gradient, createRadialGradient: gradient };
+      for (const op of ['arc', 'beginPath', 'clip', 'ellipse', 'fill', 'fillRect', 'lineTo', 'moveTo', 'quadraticCurveTo', 'rotate', 'scale', 'stroke', 'transform', 'translate']) {
+        ctx[op] = (...args) => {
+          assert.ok(args.every((v) => typeof v !== 'number' || Number.isFinite(v)), `${id} ${size} ${op}`);
+          calls.push([op, ...args]);
+        };
+      }
+      for (const state of [{}, { mode: 'talk', voice: 0.9 }, { mode: 'listen', heard: 0.7 }, { mode: 'think', reduced: true }, { act: 'wave', actA: 0.4 }, { open: 0 }, { dizzy: 1 }, { sleepy: 1 }, { mouth: 'frown', brow: 'angry' }]) {
+        const st = { t: 1, spin: 0, dt: 1 / 60, look: [0.2, -0.3], open: 1, happy: 0, wide: 0, dizzy: 0, sleepy: 0, speed: 0, vx: 0, sq: 0, ...state };
+        calls.length = 0;
+        if (size === 26) art[id].cursor({ ctx }, 50, 50, 38, 38, st);
+        else art[id].body({ ctx }, 50, 50, size / 2, st);
+        assert.equal(depth, 0, `${id} restores the canvas`);
+        assert.ok(calls.some(([op]) => op === 'fill' || op === 'stroke'), `${id} ${size} draws`);
+        if (Object.keys(state).length === 0 && id !== 'ken') portraits.add(JSON.stringify(calls));
+      }
+    }
+    assert.equal(portraits.size, looks.length, `distinct art for all looks at ${size}px`);
+  }
+}

@@ -1,6 +1,18 @@
 {
   "updates": [
     {
+      "version": null,
+      "date": "2027-01-02",
+      "items": [
+        { "kind": "new", "title": "Two looks", "text": "Pick Pixel or New in General. Every page, button and setting is in both." },
+        { "kind": "new", "title": "Roamie joins", "text": "The little pixel creature is back. Pick it in Appearance." },
+        { "kind": "improved", "title": "Bigger, clearer text", "text": "The panel, bubbles and cards are larger and easier to read." },
+        { "kind": "new", "title": "Tell me if I got it right", "text": "After a task, pick Yes or No. I ask what to fix and remember it." },
+        { "kind": "new", "title": "See what you use", "text": "Home shows today, the last 7 and 30 days, and a two week chart." },
+        { "kind": "new", "title": "More control", "text": "Set my volume, keep replies on screen, and trust a connection you use often." }
+      ]
+    },
+    {
       "version": "0.2.12",
       "date": "2026-11-27",
       "items": [

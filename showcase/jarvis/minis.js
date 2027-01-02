@@ -91,7 +91,8 @@
 
   // The dithered blob: an ellipse lit from the top left, pushed through bayer4 into the palette, dot by dot.
   // Coordinates in device pixels; rot turns the ellipse (flying along its path).
-  function blob(ctx, cx, cy, r, sx, sy, rot, cell, alpha = 1) {
+  // Pixel: the goo in dithered LED cells, its eyes two lit squares each.
+  function pixelBlob(ctx, cx, cy, r, sx, sy, rot, cell, alpha = 1) {
     const dot = cell - 1, cs = Math.cos(-rot), sn = Math.sin(-rot), reach = r * Math.max(sx, sy) + cell;
     ctx.globalAlpha = alpha;
     for (let gy = Math.floor((cy - reach) / cell); gy <= Math.ceil((cy + reach) / cell); gy++) {
@@ -107,7 +108,7 @@
     }
     ctx.globalAlpha = 1;
   }
-  function eyes(ctx, cx, cy, r, sx, sy, cell, open = 1, look = [0, 0]) {
+  function pixelEyes(ctx, cx, cy, r, sx, sy, cell, open = 1, look = [0, 0]) {
     const h = open >= 1 ? 2 : 1;
     for (const s of [-1, 1]) {
       const ex = Math.round((cx + s * r * 0.34 * sx + look[0] * cell) / cell) * cell, ey = Math.round((cy - r * 0.12 * sy + look[1] * cell) / cell) * cell;
@@ -116,6 +117,21 @@
       for (let j = -1; j <= 2; j++) for (let i = -1; i <= 1; i++) ctx.fillRect(ex + i * cell, ey + j * cell, cell - 1, cell - 1);
       ctx.fillStyle = PAL[0];
       if (open > 0) ctx.fillRect(ex, ey + (h === 1 ? cell : 0), cell - 1, h * cell - 1);
+    }
+  }
+  function blob(ctx, cx, cy, r, sx, sy, rot, cell, alpha = 1) {
+    if (R.glass.pixel) return pixelBlob(ctx, cx, cy, r, sx, sy, rot, cell, alpha);
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot); ctx.scale(r*sx, r*sy); ctx.globalAlpha = alpha;
+    const gel = ctx.createRadialGradient(-.34,-.5,.08,0,0,1);
+    gel.addColorStop(0, PAL[4]); gel.addColorStop(.6, PAL[3]); gel.addColorStop(1, PAL[2]);
+    ctx.beginPath(); ctx.ellipse(0,0,1,.92,0,0,Math.PI*2); ctx.fillStyle = gel; ctx.fill();
+    ctx.strokeStyle = PAL[0]; ctx.lineWidth = .09; ctx.stroke(); ctx.restore();
+  }
+  function eyes(ctx, cx, cy, r, sx, sy, cell, open = 1, look = [0, 0]) {
+    if (R.glass.pixel) return pixelEyes(ctx, cx, cy, r, sx, sy, cell, open, look);
+    ctx.fillStyle = PAL[0];
+    for (const s of [-1,1]) {
+      ctx.beginPath(); ctx.ellipse(cx+(s*.34+look[0]*.1)*r*sx, cy+look[1]*r*.1, r*.115, Math.max(.55,r*.22*open), 0, 0, Math.PI*2); ctx.fill();
     }
   }
   const blinkAt = (T, seed) => ((T + seed * 1.7) % 3.4) < 0.12;

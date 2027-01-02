@@ -49,10 +49,12 @@
       let userForm = form;
       // Look: 'jarvis' (jarvis/jarvis.js: a globe of points with a lit heart, and a HUD reticle at cursor size, the
       // default) or a character from jarvis/people.js ('sarah', 'adrian', 'rita', 'ultren', 'glayos'). Moves, sizes and
-      // everything else are shared. Any other look (a gone one) is JARVIS; 'classic', the goo blob and its arrow, is
-      // only drawn when a page has no jarvis.js.
+      // everything else are shared. 'roamie' is the goo blob and its arrow, 'classic' in here. Any other look (a gone one) is JARVIS.
       const drawn = (l) => (l === 'jarvis' ? Jarvis.jarvis : Jarvis.people?.[l]);
-      const pickLook = (l) => (drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
+      const pickLook = (l) => (l === 'roamie' ? 'classic' : drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
+      // The new style draws the same looks as smooth pictures; the Pixel style keeps the LED cells (style.js).
+      const wantVector = () => window.JarvisStyle?.now === 'new' && !!Jarvis.classic && ['sidekick', 'guide', 'panel'].includes(o.id);
+      let vector = wantVector();
       let look = pickLook(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null);
       const jst = { spin: 0, dt: 0.016 };
       // Each hand springs to its pose in the body's own space (o: its offset from the body), so it moves with the body
@@ -66,7 +68,7 @@
       let mask = null, EW = 800, EH = 600;
       const startAct = (name, quiet) => {
         if (pres.state !== 'shown') { pending = name; return; }
-        act = { name, a: 0, dur: name === 'upset' ? 3.4 : name === 'hype' ? 2.8 : 3.1 };
+        act = { name, quiet, a: 0, dur: name === 'upset' ? 3.4 : name === 'hype' ? 2.8 : 3.1 };
         m.mode = 'rest'; m.rest = act.dur;
         if (name === 'remind') face.set('surprised', 0.3);
         if (!quiet) S(name);
@@ -209,8 +211,15 @@
         anger: ['.##.##.', '##...##', '.......', '##...##', '.##.##.'],
         flame: ['..#...', '..##..', '.###.#', '.#####', '######', '##.###', '#...##', '.####.'],
       };
+      // Panel canvases have no room above the head. Keep the full reaction in the upper corner.
+      const cornerIcon = (icon, jarvis, bob) => {
+        const rows = ICONS[icon];
+        const right = Math.ceil(rows[0].length / 2) + (jarvis ? 4 : 2);
+        const above = rows.length + (jarvis ? 8 : 3);
+        return [gw - right - 2, above + 2 - bob];
+      };
       const bubble = (gx, gy, icon) => {
-        const rows = ICONS[icon], sc = P < 6 && form === 'default' ? 2 : 1, h = rows.length * sc, w = rows[0].length * sc;
+        const rows = ICONS[icon], sc = !o.compactReactions && P < 6 && form === 'default' ? 2 : 1, h = rows.length * sc, w = rows[0].length * sc;
         const x0 = gx - Math.ceil(w / 2) - 2, y0 = gy - h - 3, x1 = x0 + w + 3, y1 = gy;
         for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
           const corner = (x === x0 || x === x1) && (y === y0 || y === y1);
@@ -222,13 +231,22 @@
         const ink = icon === 'heart' || icon === 'flame' ? 1 : 0;
         rows.forEach((r, j) => { for (let i = 0; i < r.length; i++) if (r[i] === '#') for (let a = 0; a < sc; a++) for (let b = 0; b < sc; b++) put(x0 + 2 + i * sc + b, y0 + 2 + j * sc + a, ink); });
       };
-      const drawHands = (bx, by) => {
+      const drawHands = (bx, by, ctx) => {
         if (arms < 0.12 || form === 'cursor' || look === 'jarvis') return;
         // Floating mitts, no arms: they pop out of the body edge and stay readable over it.
         const hr = Math.max(2, Math.round(((R * 0.25) / P) * Math.min(1, arms * 1.25)));
         for (const h of hands) {
           const sx = bx + h.s * R * 0.62, sy = by + R * 0.18;
-          const gx = Math.round(Jarvis.lerp(sx, bx + h.o.x, arms) / P), gy = Math.round(Jarvis.lerp(sy, by + h.o.y, arms) / P);
+          const x = Jarvis.lerp(sx, bx + h.o.x, arms), y = Jarvis.lerp(sy, by + h.o.y, arms);
+          if (ctx) {
+            const r = R * .22 * Math.min(1, arms * 1.25), g = Jarvis.glass;
+            ctx.save(); ctx.translate(x, y); ctx.rotate(h.s * .4);
+            ctx.beginPath(); ctx.ellipse(0, 0, r, r * 1.08, 0, 0, Math.PI * 2);
+            ctx.fillStyle = g.ACC; ctx.fill(); ctx.strokeStyle = g.INKDARK; ctx.lineWidth = 1.4; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, r * .62, 3.5, 4.6); ctx.strokeStyle = g.HOT; ctx.stroke(); ctx.restore();
+            continue;
+          }
+          const gx = Math.round(x / P), gy = Math.round(y / P);
           disc(gx, gy, hr + 1, hr + 1, 0);
           disc(gx, gy, hr, hr, Math.max(1, L - 1));
           for (let i = -hr + 1; i < hr; i++) put(gx + i, gy + hr - 1, Math.max(1, L - 2));
@@ -244,7 +262,7 @@
       ];
       const AX = 4, AY = 7;
       const cell = (c, r) => (r >= 0 && r < ARROW.length ? ARROW[r][c] : undefined);
-      const drawCursor = (bx, by, shX, shY, shK) => {
+      const drawGridCursor = (bx, by, shX, shY, shK) => {
         const gx0 = Math.round(bx / P) - AX, gy0 = Math.round(by / P) - AY;
         // Dithered shadow on the floor, as under the blob.
         const sy = shY + R * 1.45, sw = R * 0.9 * (0.4 + 0.6 * shK);
@@ -480,8 +498,16 @@
 
       // A drawn look: JARVIS's globe (or reticle at cursor size), or a character, with what it's doing passed in
       // for its motion and face.
-      const drawLook = (bx, by, env) => {
-        const J = drawn(look);
+      const drawCursor = (ctx, J, bx, by) => {
+        const [dx, dy] = kit.tip;
+        J.cursor({ctx}, bx, by, bx - dx, by - dy, jst);
+        ctx.translate(bx - dx, by - dy);
+        const tip = new Path2D('M0 0L12 5L6 7L4 13Z');
+        ctx.lineJoin = 'round'; ctx.lineWidth = 2; ctx.strokeStyle = '#032722'; ctx.stroke(tip);
+        ctx.fillStyle = '#e6fffa'; ctx.fill(tip);
+      };
+      const drawLook = (bx, by, env, ctx) => {
+        const J = drawn(look) || Jarvis.classic;
         if (!J) return;
         const A = act?.name;
         Object.assign(jst, {
@@ -492,6 +518,21 @@
           brow: pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null,
           rest: pose?.rest ?? null, feel: pose?.feel ?? null, // the voice's feeling: the mouth between words, and JARVIS's heart
         });
+        if (ctx) {
+          jst.reduced = !!env.reduced;
+          ctx.save();
+          if ((pres.state === 'in' || pres.state === 'out') && pres.v === 'materialize') {
+            const edge = (by - R * 1.3) + front() * R * 2.6;
+            ctx.beginPath(); ctx.rect(bx - 2*R, edge, R*4, (pres.state === 'in' ? -3 : 3)*R); ctx.clip();
+          }
+          if (form === 'cursor') drawCursor(ctx, J, bx, by);
+          else {
+            const squash = clamp(1 + sq.x * .05, .76, 1.28);
+            ctx.translate(bx, by); ctx.scale(squash, 1 / squash);
+            J.body({ctx}, 0, 0, R, jst);
+          }
+          ctx.restore(); return;
+        }
         // The globe's points overlap (the brightest wins); a character is drawn in layers (the last one wins).
         if (look !== 'jarvis') {
           const k = { put, L, th };
@@ -538,14 +579,14 @@
         o, m, face, sq, hands, PAL, L, th, put, disc, line, setPx, spawn, S, startAct,
         get P() { return P; }, get R() { return R; }, get gw() { return gw; }, get gh() { return gh; }, get t() { return t; },
         get busy() { return !!act; },
-        appear, vanish,
+        appear, vanish, teleport,
         stopAct: () => { if (act) { act = null; nextAct = rand(3, 6); } },
         get morphing() { return !!mo; },
         blink: (mid) => blink(mid),
         get presence() { return pres.state; }, get presU() { return pres.u; }, get form() { return form; },
         get look() { return look; },
         // From the cursor form's arrow tip to the body point (the pen draws with the tip), and the size the user picked.
-        get tip() { return [AX * P, AY * P]; },
+        get tip() { return vector ? [12, 12] : [AX * P, AY * P]; },
         get userForm() { return userForm; },
         morph: (to) => morph(to),
       };
@@ -575,6 +616,8 @@
         return { open: out[0], shut: out[1], w: r.x1 - r.x0, h: r.y1 - r.y0, ax: m.x - r.x0, ay: m.y - r.y0 };
       };
       const swapForm = (f) => { form = f; if (lastEnv) self.resize(lastEnv); };
+      // Switching styles redraws the same look the other way, at that style's size.
+      window.JarvisStyle?.onchange(() => { if (lastEnv) self.resize(lastEnv); });
       const plug = o.plugin ? o.plugin(kit) : null;
       let pose = null;
 
@@ -602,7 +645,8 @@
           IW = gw * K; IH = gh * K;
           off.width = IW; off.height = IH; img = octx.createImageData(IW, IH); u32 = new Uint32Array(img.data.buffer); pd = null;
           if (bloom) { bloom.width = Math.ceil(gw / 4); bloom.height = Math.ceil(gh / 4); }
-          R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
+          vector = wantVector();
+          R = vector ? (form === 'cursor' ? 13 : form === 'small' ? 22 : 44) : form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
         },
         boop() { sq.kick(11); S('boop'); if (ant) ant.forEach((p, i) => { p.vx += rand(-1, 1) * 260 * i; }); if (!forced) startAct('hype', true); },
         grab() { S('grab'); },
@@ -629,7 +673,7 @@
             m.mode = 'rest'; m.rest = Math.max(m.rest, 0.3);
             if (act.a >= act.dur) { act = null; m.rest = rand(0.4, 1.2); nextAct = rand(2.5, 5); }
           } else if (!performing && !m.native && !plug?.busy?.() && env.sleepy < 0.5 && !m.dragging && !m.flung && (nextAct -= dt) <= 0) {
-            startAct(ACTS[actIdx++ % ACTS.length]);
+            startAct(ACTS[actIdx++ % ACTS.length], o.quietIdle);
           }
           const A = act?.name, a = act?.a ?? 0;
           // A speech bubble is up: keep the gesture, skip the confetti, steam and flames, hop lower.
@@ -644,7 +688,7 @@
             tr = [0.92, -0.95 - 0.3 * Math.max(0, p)]; tl = [-0.92, -0.95 - 0.3 * Math.max(0, -p)];
             const hop = Math.abs(Math.sin(a * 6.5));
             oy = -hop * R * (calm ? 0.1 : 0.26);
-            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(6); S('hop'); }
+            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(6); if (!act.quiet) S('hop'); }
             prevHop = hop;
             face.set('happy', 0.15);
             if (!calm && Math.random() < dt * 30) spawn(m.x + rand(-R, R), m.y - R * 1.1 + oy, rand(-130, 130), rand(-280, -120), 540, [L, L - 1, 1][(Math.random() * 3) | 0], 0, 0.8);
@@ -659,7 +703,7 @@
             tl = [0.36, 0.56]; tr = [-0.36, 0.62];
             const burst = a % 0.9 < 0.32;
             ox = burst ? Math.sin(a * 48) * R * 0.05 : 0;
-            if (burst && !act.stomped) { sq.kick(8); act.stomped = true; S('stomp'); }
+            if (burst && !act.stomped) { sq.kick(8); act.stomped = true; if (!act.quiet) S('stomp'); }
             if (!burst) act.stomped = false;
             if (!calm && Math.random() < dt * 16) { const s = Math.random() < 0.5 ? -1 : 1; spawn(m.x + s * R * 0.55, m.y - R * 0.8, s * rand(10, 45), rand(-120, -60), -25, Math.max(1, L - 1), 1, 1.1); }
           } else if (A === 'motivate') {
@@ -709,7 +753,7 @@
           if (pres.state === 'shown' && pres.u >= 1 && m.flung && !wasFlung) S('whoosh');
           wasFlung = m.flung;
           const asleep = env.sleepy > 0.5;
-          if (!performing) {
+          if (!performing && !o.quietIdle) {
             if (asleep !== wasAsleep) { S(asleep ? 'yawn' : 'wake'); snoreT = 3; wasAsleep = asleep; }
             else if (asleep && (snoreT -= dt) <= 0) { S('snore'); snoreT = 3.6; }
           }
@@ -771,8 +815,12 @@
               : (gx, gy) => { const v = 0.5 * th(gx, gy) + 0.5 * clamp(((gy + 0.5) * P - top) / H2, 0, 1); return v < e ? 0 : v < e + 0.12 ? 2 : 1; };
           }
           if ((form === 'cursor' || look !== 'classic') && !clear) for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) setPx(gx, gy, PAL[0]);
-          if (look !== 'classic') drawLook(bx, by, env);
-          else if (form === 'cursor') drawCursor(bx, by, shX, shY, shK);
+          if (vector) {
+            const pad = Math.ceil(R * (arms > .1 ? 2.5 : 1.45) / P);
+            dx0 = Math.max(0, Math.floor(bx/P)-pad); dy0 = Math.max(0, Math.floor(by/P)-pad);
+            dx1 = Math.min(gw-1, Math.ceil(bx/P)+pad); dy1 = Math.min(gh-1, Math.ceil(by/P)+pad);
+          } else if (look !== 'classic') drawLook(bx, by, env);
+          else if (form === 'cursor') drawGridCursor(bx, by, shX, shY, shK);
           else for (let gy = gy0; gy < gy1; gy++) {
             const y = (gy + 0.5) * P;
             for (let gx = gx0; gx < gx1; gx++) {
@@ -821,14 +869,14 @@
           const eye = o.eye === 'cyclops' ? eyeCyclops : o.eye === 'visor' ? eyeVisor : eyesPixel;
           const A = act?.name;
           browAt = [];
-          if (form !== 'cursor' && look === 'classic') {
+          if (!vector && form !== 'cursor' && look === 'classic') {
             const my = eye(cx, cy);
             mouth(cx, my, pose?.mouth ?? (act && { wave: null, hype: 'shout', remind: 'o', upset: 'frown', motivate: 'grin' }[A]));
             const brow = pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null;
             if (brow) for (const b of browAt) drawBrow(b, brow);
           }
           plug?.gridUnder?.(env);
-          drawHands(bx, by);
+          if (!vector) drawHands(bx, by);
           mask = null;
           for (const q of parts) {
             const gx = Math.round(q.x / P), gy = Math.round(q.y / P);
@@ -840,9 +888,12 @@
             const icon = { wave: 'heart', hype: 'bolt', remind: act.a % 1.2 < 0.6 ? 'excl' : 'clock', upset: 'anger', motivate: 'flame' }[A];
             const side = A === 'remind' && hands[0].x > hands[1].x - R ? -1 : 1;
             const sf = env.safe ?? {}, top = Math.ceil(((sf.top ?? 0) + R * 0.9) / P);
-            const gx = clamp(Math.round((bx + side * R * 0.95) / P), Math.ceil(((sf.left ?? 0) + R * 0.4) / P), Math.floor((env.w - (sf.right ?? 0) - R * 0.4) / P));
-            const gy = Math.max(top, Math.round((by - R * 1.3) / P) - Math.round(Math.abs(Math.sin(act.a * 6))));
-            if (look === 'jarvis') Jarvis.jarvis?.readout({ put, L }, gx, gy, icon, act.a, act.dur, !(P < 6 && form === 'default'));
+            const bob = Math.round(Math.abs(Math.sin(act.a * 6)));
+            const [gx, gy] = o.compactReactions ? cornerIcon(icon, look === 'jarvis', bob) : [
+              clamp(Math.round((bx + side * R * 0.95) / P), Math.ceil(((sf.left ?? 0) + R * 0.4) / P), Math.floor((env.w - (sf.right ?? 0) - R * 0.4) / P)),
+              Math.max(top, Math.round((by - R * 1.3) / P) - bob),
+            ];
+            if (look === 'jarvis') Jarvis.jarvis?.readout({ put, L }, gx, gy, icon, act.a, act.dur, o.compactReactions || !(P < 6 && form === 'default'));
             else bubble(gx, gy, icon);
           }
           plug?.gridOver?.(env);
@@ -869,7 +920,7 @@
           // A fingerprint of the picture: the lit cells, where the patch sits and the glide offset. NaN (never equal)
           // whenever something is also drawn outside the grid or the CRT effect is playing.
           let sig = NaN;
-          if (clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
+          if (!vector && clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
             let h = 2166136261 ^ (rect[0] * 73856093) ^ (rect[1] * 19349663) ^ (rect[2] * 83492791) ^ rect[3];
             for (let y = pd[1] * K; y < pd[3] * K; y++) for (let i = y * IW + pd[0] * K, e = y * IW + pd[2] * K; i < e; i++) h = Math.imul(h ^ u32[i], 16777619);
             const glide = !!m.drive && pres.state === 'shown';
@@ -896,7 +947,7 @@
           ctx.save();
           // Snapped to whole screen pixels: a part-pixel shift resamples the dots unevenly, so they'd shimmer.
           const dpr = env.dpr || 1;
-          if (glide) ctx.translate(Math.round((bx - Math.round(bx / P) * P) * dpr) / dpr, Math.round((by - Math.round(by / P) * P) * dpr) / dpr);
+          if (glide && !vector) ctx.translate(Math.round((bx - Math.round(bx / P) * P) * dpr) / dpr, Math.round((by - Math.round(by / P) * P) * dpr) / dpr);
           const crt = crtXform(), mx = morphXform();
           if (crt) {
             ctx.save();
@@ -905,7 +956,13 @@
             ctx.save();
             ctx.translate(bx, by - mx.lift); ctx.rotate(mx.rot); ctx.scale(Math.max(mx.sx, 0.0001), Math.max(mx.sy, 0.0001)); ctx.translate(-bx, -by);
           }
-          if (!crt || crt.sx > 0.01) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
+          if (vector && (!crt || crt.sx > .01)) {
+            if (!env.transparent) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
+            drawLook(bx, by, env, ctx);
+            drawHands(bx, by, ctx);
+          }
+          if (glide && vector) ctx.translate(bx - Math.round(bx/P)*P, by - Math.round(by/P)*P);
+          if ((!vector || env.transparent) && (!crt || crt.sx > 0.01)) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
           if (crt && crt.flash > 0.01 && crt.sx > 0.01) {
             // over-exposed tube warming up / cooling down
             ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = crt.flash * 0.85;

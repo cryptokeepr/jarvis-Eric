@@ -7,7 +7,7 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   // The pen's colours and size, the same as ink.js and voice/ink.swift.
-  const ACC = '#78ffe2', EDGE = 'rgba(3,39,34,0.6)', RADIUS = 2.8;
+  const { ACC, EDGE, rgba } = R.glass, RADIUS = 2.8;
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
   const loc = (x, y) => [x - (R.origin?.x ?? 0), y - (R.origin?.y ?? 0)];
   let cv = null, ctx = null, raf = 0, cur = null;
@@ -50,16 +50,17 @@
         if (k > 0) a *= 1 - k;
         moving = true;
       }
-      let glow = 6;
+      const pixel = R.glass.pixel, rest = pixel ? 6 : 4, lift = pixel ? 10 : 6;
+      let glow = rest;
       if (s.pulseAt != null) {
         const k = (t - s.pulseAt) / 320;
-        if (k < 1) { glow = 6 + 10 * (k < 0.5 ? k * 2 : 2 - k * 2); moving = true; } else s.pulseAt = null;
+        if (k < 1) { glow = rest + lift * (k < 0.5 ? k * 2 : 2 - k * 2); moving = true; } else s.pulseAt = null;
       }
       ctx.globalAlpha = a;
       path(s.pts);
       ctx.shadowBlur = 0;
-      ctx.strokeStyle = EDGE; ctx.lineWidth = RADIUS * 2 + 2.5; ctx.stroke();
-      ctx.shadowColor = 'rgba(120,255,226,0.75)'; ctx.shadowBlur = glow;
+      ctx.strokeStyle = EDGE; ctx.lineWidth = RADIUS * 2 + (pixel ? 2.5 : 2); ctx.stroke();
+      ctx.shadowColor = rgba(ACC, pixel ? 0.75 : 0.4); ctx.shadowBlur = glow;
       ctx.strokeStyle = ACC; ctx.lineWidth = RADIUS * 2; ctx.stroke();
     }
     ctx.globalAlpha = 1; ctx.shadowBlur = 0;

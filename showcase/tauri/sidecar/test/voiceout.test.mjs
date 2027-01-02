@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createSpeaker } from '../speaker.mjs';
 
 const noop = () => {};
 const src = fs.readFileSync(new URL('../../../jarvis/voice-out.js', import.meta.url), 'utf8');

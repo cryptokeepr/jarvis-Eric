@@ -1,9 +1,9 @@
 // Models served by Ollama, LM Studio and the user's own servers. Run: npm test
 import assert from 'node:assert/strict';
-import { LOCAL_API_KEY_PLACEHOLDER, getAuthStorageKeys, getModel, getModelsForProvider } from '@kenkaiiii/gg-core';
+import { LOCAL_API_KEY_PLACEHOLDER, getAuthStorageKeys, getModel, getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import {
   LMSTUDIO, MAX_SERVERS, MIN_CONTEXT, OLLAMA, OLLAMA_KEY, connectLocal, contextNote, downNote, forgetLocal, localModels, newServer, noModelsNote,
-  serverFor, serverList, serverUrl, syncLocal,
+  serverFor, serverList, serverUrl, setAddedModels, syncLocal, toggleLocalThinking,
 } from '../local.mjs';
 
 const model = (rawId, o = {}) => ({ rawId, endpointId: 'ollama', contextWindow: 4096, contextWindowKnown: false, supportsTools: true, supportsImages: true, supportsThinking: true, ...o });
@@ -31,6 +31,18 @@ assert.equal(fitted['local/ollama/qwen3.5:4b'].contextWindow, 32768);
 assert.equal(fitted['local/ollama/qwen3.5:4b'].maxOutputTokens, 4096);
 assert.equal(fitted['local/ollama/gemma4:12b'].contextWindow, 32768);
 
+// Regression (#150): a server the user added that lists only model ids (NVIDIA NIM) got gg-core's 4k guess, so each
+// request was cut to about 2k tokens and every earlier turn was dropped. It gets Jarvis' minimum; a reported window
+// stays, and Ollama still waits to be measured.
+const nim = serverList([{ id: 'nvidia', label: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1' }]).at(-1);
+const hosted = Object.fromEntries(localModels([{ endpoint: nim, reachable: true, models: [
+  model('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', { endpointId: 'nvidia' }),
+  model('served-8k', { endpointId: 'nvidia', contextWindow: 8192, contextWindowKnown: true }),
+] }]).map((m) => [m.id, m]));
+assert.equal(hosted['local/nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'].contextWindow, MIN_CONTEXT);
+assert.equal(hosted['local/nvidia/served-8k'].contextWindow, 8192);
+assert.equal(localModels([probe]).find((m) => m.id === 'local/ollama/qwen3.5:4b').contextWindow, 4096);
+
 // Connecting registers the models; the credential is saved only when Ollama answered.
 const saved = [];
 const auth = { setLocalEndpoint: async (id, baseUrl) => saved.push([id, baseUrl]), getCredentials: async () => undefined };
@@ -41,11 +53,15 @@ const up = await connectLocal(auth, OLLAMA, { save: true, windows: measured, pro
 assert.equal(up.ok, true);
 assert.equal(up.all, 4);
 assert.deepEqual(saved, [['ollama', 'http://127.0.0.1:11434/v1']]);
-assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/gemma4:12b']);
+assert.deepEqual(up.models.map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/gemma4:12b'], 'the ones it can talk through');
+assert.equal(up.text, 1, 'and one that can only be a subagent');
+// A model that uses tools but can't see images is registered too, for subagents (#152); one without tools isn't.
+assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/llama3:8b', 'local/ollama/gemma4:12b']);
+assert.equal(getModel('local/ollama/llama3:8b').supportsImages, false);
 assert.equal(getModel('local/ollama/qwen3.5:4b').contextWindow, 32768);
 assert.deepEqual(getAuthStorageKeys('local', 'local/ollama/qwen3.5:4b'), ['local:ollama'], 'the model runs on the saved Ollama credential');
 await connectLocal(auth, OLLAMA, { probe: async () => ({ ...probe, models: probe.models.slice(1) }) });
-assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/gemma4:12b'], 'a removed model leaves the menu');
+assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/llama3:8b', 'local/ollama/gemma4:12b'], 'a removed model leaves the menu');
 assert.equal(saved.length, 1, 'a rescan saves nothing');
 
 // Too small a window gets a plain warning with the fix.
@@ -140,4 +156,66 @@ assert.match(contextNote(4096, LMSTUDIO), /LM Studio gives this model only 4k.*C
 assert.match(contextNote(8192, gpu), /GPU box says this model has only 8k/);
 assert.equal(contextNote(MIN_CONTEXT, gpu), '');
 
+// Mixed capabilities on one custom server, including a model with a nested name.
+const mixedServers = [{ id: 'strata', label: 'STRATA', baseUrl: 'http://127.0.0.1:8000/v1' }];
+const ids = ['org/qwen:1', 'plain', 'native'].map((x) => `local/strata/${x}`);
+const reload = () => connectLocal(auth, serverList(JSON.parse(JSON.stringify(mixedServers))).at(-1), {
+  probe: async (endpoint) => ({ endpoint, reachable: true, models: ['org/qwen:1', 'plain', 'native'].map((raw) =>
+    model(raw, { endpointId: endpoint.id, supportsThinking: raw === 'native' })) }),
+});
+const capabilities = () => ids.map((id) => getModel(id).supportsThinking);
+await reload();
+assert.deepEqual(capabilities(), [false, false, true]);
+assert.equal(toggleLocalThinking(mixedServers, ids[2]), false);
+assert.equal(toggleLocalThinking(mixedServers, ids[0]), true);
+assert.deepEqual(capabilities(), [true, false, true]);
+assert.deepEqual(getSupportedThinkingLevels('local', ids[0]), ['low', 'medium', 'high']);
+assert.equal(getModel(ids[0]).contextWindow, MIN_CONTEXT);
+await reload();
+assert.equal(getModel(ids[0]).thinkingOverride, true);
+assert.equal(toggleLocalThinking(mixedServers, ids[1]), true);
+assert.equal(toggleLocalThinking(mixedServers, ids[0]), true);
+assert.deepEqual(capabilities(), [false, true, true]);
+await reload();
+assert.deepEqual(capabilities(), [false, true, true]);
+assert.deepEqual(getSupportedThinkingLevels('local', ids[0]), []);
+forgetLocal('strata');
+
 console.log('local: ok');
+
+{
+  creds.set('local:gpu-box', { accessToken: 'sk-box' });
+  const saved = [{ ...mine[0] }], raw = 'glm-4.5-flash', id = `local/gpu-box/${raw}`;
+  const edit = text => setAddedModels(saved, 'gpu-box', text);
+  const discover = async (models = []) => connectLocal(auth2, serverList(structuredClone(saved)).at(-1), { probe: fake(() => models) });
+  assert.deepEqual(edit(` ${raw}, org/head:7b,${raw}`).models, [raw, 'org/head:7b']);
+  const before = structuredClone(saved), writes = stored.length;
+  for (const bad of [null, 3, [], 'ok,', 'bad id', 'a,,b', 'local/gpu-box/x', 'https://a', '../x', 'a\0b', 'a'.repeat(201), Array.from({ length: 21 }, (_, i) => `m${i}`).join(',')]) {
+    assert.ok(edit(bad).error);
+    assert.deepEqual(saved, before);
+  }
+  assert.ok(setAddedModels(mine, 'ollama', 'test').error);
+  assert.equal((await discover()).models.length, 2);
+  assert.equal(getModel(id).contextWindow, MIN_CONTEXT);
+  assert.ok(toggleLocalThinking(saved, id));
+  forgetLocal('gpu-box');
+  const foundAgain = await discover([model('org/head:7b', { endpointId: 'gpu-box', supportsTools: false })]);
+  assert.equal(foundAgain.all, 2);
+  assert.deepEqual(foundAgain.models.map(m => m.id), [id]);
+  assert.ok(getModel(id).thinkingOverride);
+  assert.equal((await discover([model(raw, { endpointId: 'gpu-box', supportsImages: false, contextWindowKnown: true, contextWindow: 65536 })])).text, 1);
+  assert.equal(getModel(id).contextWindow, 65536);
+  saved[0].images = false;
+  assert.equal((await discover()).text, 2);
+  assert.equal(getModel(id).supportsImages, false);
+  assert.deepEqual(seen.at(-1), ['gpu-box', 'sk-box']);
+  assert.equal(stored.length, writes);
+  await discover([model('org/head:7b', { endpointId: 'gpu-box' })]);
+  edit('');
+  const offline = await connectLocal(auth2, serverList(saved).at(-1), { probe: async () => ({ reachable: false }) });
+  assert.equal(offline.ok, false);
+  assert.ok(!getModel(id), 'removed manual ID stays gone offline');
+  assert.ok(getModel('local/gpu-box/org/head:7b'), 'an advertised ID remains available');
+  assert.equal((await discover()).all, 0);
+  assert.ok(!getModel(id));
+}

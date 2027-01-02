@@ -340,13 +340,13 @@ fs.writeFileSync(log, ''); spoken.length = 0;
     made.ink.cleared();
     assert.equal(made.ink.describe(), '', 'unpinned, it goes with the rest');
   }
-  // Regression: "make everything" drew eight cards at once, which covered the screen. Four stay up; the model is
+  // Regression: "make everything" covered the screen with cards. Eight stay up; the model is
   // told which closed, and what it lists as on screen is what's left.
   made.nextTurn();
-  const many = await draw.execute({ beats: ['a', 'b', 'c', 'd', 'e', 'f'].map((text) => ({ say: `Card ${text}.`, marks: [{ kind: 'note', text }] })) }, { toolCallId: 'd13' });
-  assert.match(many, /Drew p\d+ note “a”, .*p\d+ note “f”\./, 'all six are named as drawn');
-  assert.match(many, /Only 4 cards stay up at once, so the oldest closed as newer ones were drawn \(p\d+, p\d+\)\./);
-  assert.match(many, /On screen now: p\d+ note “c”, p\d+ note “d”, p\d+ note “e”, p\d+ note “f”\./);
+  const many = await draw.execute({ beats: [...'abcdefghij'].map((text) => ({ say: `Card ${text}.`, marks: [{ kind: 'note', text }] })) }, { toolCallId: 'd13' });
+  assert.match(many, /Drew p\d+ note “a”, .*p\d+ note “j”\./, 'all ten are named as drawn');
+  assert.match(many, /Only 8 cards stay up at once, so the oldest closed as newer ones were drawn \(p\d+, p\d+\)\./);
+  assert.match(many, /On screen now: p\d+ note “c”, .*p\d+ note “j”\./);
   // A drawing that goes by itself (the setup showcase) keeps all of its cards.
   made.nextTurn();
   await made.ink.show(['a', 'b', 'c', 'd', 'e'].map((text) => ({ say: `Card ${text}.`, marks: [{ kind: 'note', text }] })), 'showcase-2', { fade: 5 });

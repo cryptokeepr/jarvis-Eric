@@ -1,0 +1,29 @@
+/* The new style, from Roamies: smooth rounded surfaces, thin lines and quiet greens. Only the look; panel.css lays it out. */
+:root {
+  --bg: oklch(20% .022 194); --rail: oklch(18% .019 195);
+  --panel: oklch(27% .027 192); --hover: oklch(32% .032 192);
+  --line: oklch(32% .023 194); --ink-3: oklch(75% .028 186);
+  --line-hi: oklch(63% .059 183); --selected: oklch(30% .047 183);
+  --mark: #1e3f3d;
+  --removed: #12302e;
+  --fresh: #0a2a28;
+  --confirm-blink: #ff8a78;
+  --thumb-light: rgba(120, 255, 226, 0.6);
+  --clear: transparent; --radius: 8px;
+}
+.frame { border-radius: 16px; }
+
+/* Keep the guide's control states, without the clipped pixel outlines. */
+body .px { clip-path: none; border-radius: var(--radius); --bw: 1px; color: var(--ink); }
+body .px::before { clip-path: none; border-radius: calc(var(--radius) - 1px); color: inherit; }
+.frame .field:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.frame .btn, .frame .link, .frame .chord, .frame .cap { min-height: 36px; font-size: var(--t-small); letter-spacing: inherit; text-transform: none; white-space: normal; }
+.frame .btn, .frame .btn.mini { padding: 8px 12px; }
+.frame .btn.ghost { --bc: var(--line); color: var(--ink-2); }
+.frame .btn.ghost:hover:not(:disabled) { --fill: var(--hover); --bc: var(--line-hi); color: var(--ink); }
+.frame .btn:disabled { cursor: default; color: var(--ink-3); }
+.frame .switch { border-radius: 18px; height: 28px; width: 48px; }
+.frame .switch::before { border-radius: inherit; }
+.frame .switch::after { width: 16px; height: 16px; border-radius: 50%; }
+.frame .switch[aria-checked=true]::after { box-shadow: none; }
+.frame .field { min-height: 38px; }

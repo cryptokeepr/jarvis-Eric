@@ -328,7 +328,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, memory = null, inCall = () => false, callWords = () => [], chrome = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, memory = null, inCall = () => false, callWords = () => [], chrome = null, saveAvatarPin = () => {} }) {
   // inCall: a Live call is open; callWords: what they said in it, oldest first.
   let picked = null; // the browser they picked in this call: its links open there until they pick another
   const callBrowser = () => (inCall() ? picked : null);
@@ -1201,6 +1201,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           const started = await inkWait(`${id}:start:0`, 15_000, ctx?.signal);
           if (started === 'stopped') return stopped();
           if (started === 'timeout') throw new Error("The drawing didn't show (the overlay isn't responding).");
+          if (started === 'failed') throw new Error("The drawing couldn't be displayed. Try a simpler drawing.");
         }
         const w = out.at(-1)?.wait;
         if (!w) continue;
@@ -1230,13 +1231,14 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   // From the overlay: a segment started drawing, a wait ended, a card was closed, a button was clicked.
   const inkEvents = {
-    started: (id, seg) => ink.waits.get(`${id}:start:${seg}`)?.('started'),
+    // ok false: nothing of it could be painted.
+    started: (id, seg, ok = true) => ink.waits.get(`${id}:start:${seg}`)?.(ok ? 'started' : 'failed'),
     waitDone: (id, beat, result) => ink.waits.get(`${id}:wait:${beat}`)?.(['clicked', 'hovered', 'skipped'].includes(result) ? result : 'skipped'),
     closed: (part) => { parts.remove(String(part)); buttons.delete(String(part)); lists.drop(String(part)); loose.delete(String(part)); pinned.delete(String(part)); },
     pinned: (part, on) => { if (!on) pinned.delete(String(part)); else if (parts.has(String(part))) pinned.add(String(part)); },
     button: (part) => buttons.get(String(part)) ?? null,
     // A quiz was answered on screen (the option clicked for each question): how it went, in words for the model.
-    quizDone: (part, picks) => quizNote(quizzes.get(String(part)), picks),
+    quizDone: (part, picks, retried) => quizNote(quizzes.get(String(part)), picks, retried),
     // A drawn list changed on its card (tick, add, edit): the items after it (null if nothing changed). The part's
     // description follows, so "On screen now" lists what's really there.
     list: (part) => lists.get(String(part)),
@@ -1307,6 +1309,28 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       name: 'take_screenshot',
       description: "Look at the user's screen. target: 'front' = just the window they're working in (best default when they say 'this' or 'here'), an app name like 'browser', 'Safari', 'Figma' or 'Notes' (works even if it's hidden behind other windows), 'window:<id>' from list_windows, or 'screen' for everything.",
       parameters: z.object({ target: z.string().optional() }), execute: screenshot,
+    },
+    // Where Jarvis stays on screen, kept over a restart (the overlay does the placing).
+    {
+      name: 'pin_avatar',
+      description: "Pin Jarvis across restarts by corner ('stay top right' → 'top-right', margin default 14) or x,y screen pixels. release:true resumes following the cursor.",
+      parameters: z.object({
+        corner: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center']).optional(),
+        x: z.number().optional(), y: z.number().optional(), margin: z.number().optional(), release: z.boolean().optional(),
+      }),
+      execute: async ({ corner, x, y, margin, release }) => {
+        if (release) {
+          saveAvatarPin(null);
+          ui({ kind: 'avatar_pin', release: true });
+          return 'Jarvis is free again: it follows the cursor and roams the screen.';
+        }
+        if (!corner && !Number.isFinite(x) && !Number.isFinite(y)) throw new Error('Give a corner (top-right, bottom-left, ...) or x and y in screen pixels.');
+        const pin = { corner: corner ?? null, x: Number.isFinite(x) ? Math.round(x) : null, y: Number.isFinite(y) ? Math.round(y) : null, margin: Number.isFinite(margin) ? Math.round(margin) : null };
+        saveAvatarPin(pin);
+        ui({ kind: 'avatar_pin', ...pin });
+        const where = pin.corner ? pin.corner.replace('-', ' ') : `${pin.x ?? 'the middle'}, ${pin.y ?? 'the middle'}`;
+        return `Pinned Jarvis to ${where}. It stays there until you move or release it.`;
+      },
     },
     // The hands helper's tools: on macOS always (they explain what's missing), elsewhere when the helper is there.
     ...(process.platform === 'darwin' || HANDS ? [

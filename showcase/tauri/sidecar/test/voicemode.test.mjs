@@ -50,7 +50,7 @@ assert.match(side, /voiceMode: voiceModeOf\(config\)/, 'panelState reports the a
 assert.match(panel, /picks\('Voice mode', \[\['live', 'Live'\], \['classic', 'Classic'\]\], state\.voiceMode/);
 assert.match(panel, /act\(`voicemode_\$\{x\}`\)/);
 // Live has one provider list, Fish Audio and Gemini: VoiceStudio can't hold a call, and Spoken replies is Classic's.
-assert.match(panel, /state\.voiceMode === 'live' && state\.live \? \[liveGroup\(\)\] : \[replies\(\)\]/, 'no second provider list in Live');
+assert.match(panel, /state\.voiceMode === 'live' && state\.live \? \[liveGroup\(\)\] : replies\(\)/, 'no second provider list in Live');
 const liveList = panel.slice(panel.indexOf('function liveGroup()'), panel.indexOf('function geminiVoiceRows('));
 assert.match(liveList, /group\('Voice provider'/);
 assert.ok(!/voicestudio/.test(liveList), 'VoiceStudio is not offered for a call');
