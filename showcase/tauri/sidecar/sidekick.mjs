@@ -41,7 +41,7 @@ import { createFishLine, FISH_CALL } from './fishlive.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
-import { EMOTES, EchoFilter, ReplyStream, ThoughtFilter } from './reply.mjs';
+import { EMOTES, EchoFilter, ReplyStream, ThinkFilter, ThoughtFilter } from './reply.mjs';
 import { createHearing, HEAR_ENGINES } from './hearing.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
@@ -1696,6 +1696,8 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     };
     const cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
     const echo = new EchoFilter(); // tool calls written out as text never reach the screen or the voice
+    // Thinking written into the text as <think>…</think> is taken out first, and shows as thinking.
+    const think = new ThinkFilter((t) => ui({ kind: 'agent', e: { type: 'thinking', text: t } }));
     const thoughts = new ThoughtFilter(); // Gemini's reasoning summary sent as reply text, dropped (reply.mjs)
     const reply = new ReplyStream((ev) => {
       if (spoken && ev.type === 'emote') spoken.emote(ev.action);
@@ -1743,7 +1745,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
     };
     // A heading ThoughtFilter held to the end of a model turn turned out to be the answer: it goes out as text would.
     const heldThought = () => {
-      const t = echo.push(thoughts.flush());
+      const t = echo.push(thoughts.push(think.flush()) + thoughts.flush());
       if (!t || launched) return;
       if (hold != null) { hold += t; return; }
       reply.push(t); if (fresh) { lastReply = ''; fresh = false; } lastReply += t;
@@ -1755,7 +1757,7 @@ async function prompt(text, image, note, byVoice, news, listenAfter, req, retryi
       if (controller.signal.aborted) { doneWriting(); controller.signal.throwIfAborted(); }
       watch.event(e);
       if (e.type === 'text_delta') {
-        const t = echo.push(thoughts.push(e.text));
+        const t = echo.push(thoughts.push(think.push(e.text)));
         if (launched) continue;
         if (hold != null) { hold += t; continue; }
         reply.push(t); if (fresh) { lastReply = ''; fresh = false; } lastReply += t;
