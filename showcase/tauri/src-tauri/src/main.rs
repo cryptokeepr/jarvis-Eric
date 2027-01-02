@@ -1419,6 +1419,11 @@ fn watch_screens(app: AppHandle) {
     });
 }
 
+/// Whether this beat can skip reading the cursor. Beat 1 of 240 (the safe area) and every fourth one always read.
+fn resting(still: u32, n: u32) -> bool {
+    still > 125 && n % 4 != 1
+}
+
 // ~120 Hz (so a fresh position is ready for every frame, even on 120 Hz screens): hand each overlay the
 // cursor in its own CSS pixels. Every ~2 s, refresh the safe area (the Dock can move, auto-hide or resize).
 // Each sample carries the time it was read (ms since launch), so the overlay can replay the cursor's path at an
@@ -1430,6 +1435,7 @@ fn pump_cursor(app: AppHandle) {
     let mut next = start;
     let mut sent: std::collections::HashMap<String, (f64, f64)> = std::collections::HashMap::new();
     let mut last_raw = (f64::NAN, f64::NAN);
+    let mut still: u32 = 0; // beats since the cursor last moved
     let mut was_down = false;
     let mut tap = tap::Tap::new();
     thread::spawn(move || loop {
@@ -1480,14 +1486,24 @@ fn pump_cursor(app: AppHandle) {
         if BUDDY_ON.load(Ordering::Relaxed) && !TYPING.load(Ordering::Relaxed) && n % 4 != 1 {
             continue;
         }
+        // A cursor that has rested for a second is read every fourth beat (32 ms): each read is a round trip to the main
+        // thread, and 125 a second was most of what a hidden Jarvis used. The first move brings the full rate back.
+        if resting(still, n) {
+            continue;
+        }
         // Each monitor query is a round trip to the main thread, so the main screen's scale is looked up rarely.
         if n % 240 == 1 {
             primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
         }
         let Ok(raw) = app.cursor_position() else { continue };
         // Cursor still: nothing new to send, so skip the per-window lookups (each is a main-thread round trip).
-        if (raw.x, raw.y) == last_raw && n % 240 != 1 {
-            continue;
+        if (raw.x, raw.y) == last_raw {
+            still = still.saturating_add(1);
+            if n % 240 != 1 {
+                continue;
+            }
+        } else {
+            still = 0;
         }
         last_raw = (raw.x, raw.y);
         let cur = cursor_from_raw(raw.x, raw.y, primary_scale);
@@ -2003,6 +2019,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resting_cursor_is_read_less_often() {
+        assert!((0..240).all(|n| !resting(125, n)), "within a second of moving every beat reads it");
+        assert_eq!((0..240).filter(|&n| !resting(126, n)).count(), 60, "then every fourth one");
+        assert!(!resting(u32::MAX, 241), "the safe area's beat always runs");
+    }
 
     #[test]
     fn a_second_launch_says_what_it_wants_with_one_flag() {
